@@ -16,7 +16,7 @@
 <body>
   <div class="auth-shell" id="authShell">
     <div class="auth-story">
-      <a class="brand brand-light" href="/" aria-label="Nagrivanta home"><span class="brand-mark">N</span><span><b>Nagrivanta</b><small>CIVIC GOVERNANCE</small></span></a>
+      <a class="brand brand-light" href="/"><span class="brand-mark" aria-hidden="true">N</span><span><b>Nagrivanta</b><small>CIVIC GOVERNANCE</small></span></a>
       <div class="story-copy">
         <span class="eyebrow light">A CLEARER CIVIC LOOP</span>
         <h1>From a street-level concern to <em>accountable action.</em></h1>
@@ -29,7 +29,7 @@
       <section class="auth-card" aria-labelledby="authHeading">
         <div class="eyebrow">WELCOME TO NAGRIVANTA</div>
         <h2 id="authHeading">Sign in to your workspace</h2>
-        <p class="muted">Use your account to access the right civic workflow.</p>
+        <p class="muted" id="authDescription">Use your account to access the right civic workflow.</p>
         <div class="landing-actions">
           <button id="openDemoButton" class="button primary full" type="button">Explore Live Demo <span aria-hidden="true">→</span></button>
           <button id="landingCitizenButton" class="button secondary full" type="button">Register as Citizen</button>
@@ -80,7 +80,7 @@
 
   <div class="app hidden" id="appShell">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Nagrivanta dashboard"><span class="brand-mark">N</span><span><b>Nagrivanta</b><small>CIVIC GOVERNANCE</small></span></a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">N</span><span><b>Nagrivanta</b><small>CIVIC GOVERNANCE</small></span></a>
       <div class="topbar-tools">
         <span class="demo-pill"><i></i> Civic workflow platform</span>
         <div id="demoTools" class="demo-tools hidden">
@@ -100,10 +100,10 @@
             <option value="en">EN</option><option value="mr">मराठी</option><option value="hi">हिन्दी</option>
           </select>
         </label>
-        <button id="notificationsButton" class="icon-button" type="button" aria-label="Notifications">♧ <span id="notificationCount" class="count-badge hidden">0</span></button>
+        <button id="notificationsButton" class="icon-button" type="button" aria-label="Notifications"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg><span id="notificationCount" class="count-badge hidden" aria-hidden="true">0</span></button>
         <div class="profile"><span id="userInitials" class="avatar">N</span><span><b id="userName">Account</b><small id="userRole">Role</small></span></div>
-        <button id="changePasswordButton" class="button quiet small" type="button">Change password</button>
-        <button id="logoutButton" class="button quiet small" type="button">Sign out</button>
+        <button id="changePasswordButton" class="button quiet small header-action" type="button" aria-label="Change password"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3" /></svg><span>Change password</span></button>
+        <button id="logoutButton" class="button quiet small header-action" type="button" aria-label="Sign out"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 5H5v14h5M14 8l4 4-4 4M9 12h9" /></svg><span>Sign out</span></button>
       </div>
     </header>
     <div class="app-frame">
@@ -138,6 +138,7 @@
     <form id="passwordForm" class="stack-form">
       <div class="eyebrow">ACCOUNT SECURITY</div>
       <h2>Change password</h2>
+      <input id="passwordUsername" name="username" type="email" autocomplete="username" hidden />
       <label>Current password<input name="current_password" type="password" autocomplete="current-password" required /></label>
       <label>New password <small class="hint">At least 12 characters</small><input name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
       <p id="passwordMessage" class="form-message" role="alert" aria-live="polite"></p>

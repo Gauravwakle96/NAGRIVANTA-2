@@ -35,7 +35,7 @@
 .demo-progress-wrap{min-width:125px;display:grid;gap:6px;color:#68776e;font-size:9px;font-weight:700}
 .demo-progress-wrap progress{width:100%;height:7px;accent-color:var(--green)}
 .demo-guide>.button{margin-top:12px}
-.next-step{border-left:3px solid #63a78f;padding:8px 11px;margin:9px 0 12px;border-radius:0 8px 8px 0;background:#f3f8f4;color:#4b6358;font-size:10px;line-height:1.5}
+.next-step{border:1px solid #d9e8df;padding:8px 11px;margin:9px 0 12px;border-radius:8px;background:#f3f8f4;color:#4b6358;font-size:12px;line-height:1.5}
 .feedback-form{display:grid;gap:9px;padding:13px;margin:12px 0;background:#f4f8f4;border:1px solid #e0eae1;border-radius:10px}
 .feedback-form>b{font-size:12px;color:#29483c}
 .feedback-form>p{font-size:10px;color:#6d7b73;margin:0}
@@ -72,4 +72,37 @@
   .topbar{margin-bottom:0}.app-frame{min-height:calc(100vh - 62px)}
   .demo-guide{padding:13px}.demo-guide-top{flex-direction:column;gap:10px}.demo-progress-wrap{width:100%}
   .assistant-panel{right:10px;bottom:74px}.assistant-fab{right:13px;bottom:70px}
+}
+
+/* Jury presentation refinements: contrast, evidence previews and stable responsive controls */
+:root{--muted:#53665e}
+.brand small,.profile small{color:#586b63}.auth-tab{color:#52645c}.side-caption{color:#61746b}.sidebar-note{color:#586b63}
+.page-heading p,.section-heading p{color:var(--muted)}.stat-card small{color:#53675f}.stat-card span{color:#62756c}
+.report-summary{color:#52665e}.report-meta{color:#586c64}.feedback-form>p{color:#586b63}.footer-note{color:#5d6e66}th{color:#596b63}.portal-content{min-width:0}
+.status-badge{color:#4c5e56}.status-submitted{color:#76500f}.status-assigned{color:#35598a}.status-in_progress{color:#0e6254}
+.status-repair_submitted{color:#474b8b}.status-needs_rework{color:#85411f}.status-verified{color:#2f6841}
+.icon-button{width:36px;height:36px;display:grid;place-items:center;border:1px solid transparent;border-radius:9px}
+.icon-button:hover{background:#f1f6f2;border-color:var(--line)}.icon-button svg,.header-action svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.header-action svg{display:none}.button,.icon-button,.nav-item{min-height:36px}.span-all{grid-column:1/-1;margin:0}
+.upload-preview{display:flex;align-items:center;gap:11px;margin-top:4px;padding:10px;border:1px solid #dbe8df;border-radius:9px;background:#f5f9f6;color:#4e6259;font-size:10px;font-weight:600}
+.upload-preview img{width:86px;height:58px;object-fit:cover;border-radius:7px;border:1px solid var(--line);background:#fff}
+.analytics-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.analytics-empty{padding:22px;border:1px dashed #d7e2da;border-radius:10px;background:#fafcf9;text-align:center;color:#53665e}
+.analytics-empty b{font-size:12px;color:#2f493f}.analytics-empty p{margin:5px auto 0;max-width:440px;font-size:10px;line-height:1.6}
+@media(max-width:950px){
+  .topbar-tools{min-width:0;gap:7px}.demo-tools .demo-ribbon{display:none}.demo-tools{min-width:0}.demo-switch-label{min-width:0}.demo-switch-label select{max-width:145px}
+  .analytics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:650px){
+  .brand small{display:none}.profile{display:none}.topbar-tools{gap:5px}.app-language{display:flex!important}.app-language select{width:52px;padding:7px 5px}
+  .header-action{width:36px;height:36px;padding:0}.header-action svg{display:block}.header-action span{display:none}#logoutButton:after{content:none}
+  .demo-tools{top:66px;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px;padding:7px}.demo-switch-label{width:100%}.demo-switch-label select{width:100%;max-width:none;min-width:0}.demo-tools .button{white-space:nowrap;padding:8px 9px}
+  .app.demo-active .portal-content{padding-top:76px}.analytics-grid{grid-template-columns:1fr}.upload-preview{align-items:flex-start;flex-direction:column}.upload-preview img{width:100%;height:auto;max-height:180px}
+}
+
+/* Functional text remains legible across dense civic-workflow screens. */
+.brand small,.eyebrow,.hint,.stack-form .hint,.demo-pill,.profile small,.side-caption,.stat-card small,.stat-card span,.report-card .eyebrow,.report-meta,.status-badge,.evidence-link,.evidence-placeholder,.timeline b,.timeline time,.timeline p,.triage-box,.upload-field small,.form-bottom .muted,.assign-form label,.repair-form label,.inspection-form>label,.map-toolbar label,.map-attribution,.notification-body time,table,th,td select,.switch,.workload-row,.notification .button,.language-control,.language-control select,.demo-switch-label,.demo-switch-label select,.demo-ribbon,.demo-ribbon.compact,.demo-role-card>span,.demo-progress-wrap,.feedback-form label,.feedback-recorded time,.assistant-panel>header small,.assistant-questions button,.app .language-control select,.upload-preview{font-size:11px}
+.sidebar-note,.demo-guide p,.demo-role-card p,.feedback-form>p,.assistant-intro,.assistant-answer,.analytics-empty p,.empty-state p{font-size:12px}
+.auth-tab{font-size:11px}.count-badge{font-size:11px;min-width:18px;height:18px}.footer-note{font-size:10px}
+@media(max-width:650px){
+  .sidebar{height:68px}.nav-item{font-size:11px;line-height:1.05}.portal-content{padding-bottom:88px}.assistant-panel{bottom:84px}.assistant-fab{bottom:80px}
 }

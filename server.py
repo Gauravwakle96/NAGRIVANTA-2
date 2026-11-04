@@ -1078,10 +1078,21 @@ def analytics_payload(db, department_name=None, demo_group=None):
       WHERE 1=1""" + report_scope,scope_params).fetchone()[0]
     rejected = db.execute("""SELECT COUNT(*) FROM inspections i JOIN reports r ON r.id=i.report_id
       WHERE i.approved=0""" + report_scope,scope_params).fetchone()[0]
-    departments = [dict(row) for row in db.execute("""SELECT
-      COALESCE(NULLIF(r.department,''),NULLIF(r.suggested_department,''),'Unassigned') AS department,
-      COUNT(*) AS complaint_count FROM reports r WHERE r.status!='verified'""" + report_scope +
-      " GROUP BY department ORDER BY complaint_count DESC,department",scope_params)]
+    department_rows = db.execute("""SELECT
+      COALESCE(NULLIF(r.department,''),NULLIF(r.suggested_department,''),'Unassigned') AS department
+      FROM reports r WHERE r.status!='verified'""" + report_scope,scope_params).fetchall()
+    configured_departments = {row["name"].strip().casefold():row["name"] for row in
+      db.execute("SELECT name FROM departments WHERE active=1").fetchall()}
+    department_counts = {}
+    for row in department_rows:
+        raw = (row["department"] or "Unassigned").strip() or "Unassigned"
+        canonical = (normalize_department(db,raw) if raw != "Unassigned" else None) or \
+          configured_departments.get(raw.casefold(),raw)
+        key = canonical.casefold()
+        entry = department_counts.setdefault(key,{"department":canonical,"complaint_count":0})
+        entry["complaint_count"] += 1
+    departments = sorted(department_counts.values(),
+      key=lambda item:(-item["complaint_count"],item["department"].casefold()))
     overdue = 0
     current = datetime.now(timezone.utc)
     for row in db.execute("""SELECT r.created_at,c.escalation_hours FROM reports r
@@ -1115,6 +1126,8 @@ def analytics_payload(db, department_name=None, demo_group=None):
       "average_resolution_hours":round(sum(durations)/len(durations),1) if durations else None,
       "department_workload":departments,"overdue":overdue,
       "inspection_count":total_inspections,
+      "inspection_approved_count":total_inspections-rejected,
+      "inspection_rework_count":rejected,
       "inspection_approval_rate":round((total_inspections-rejected)*100/total_inspections,1) if total_inspections else None,
       "rework_rate":round(rejected*100/total_inspections,1) if total_inspections else None,
       "satisfaction":{"feedback_count":len(real_ratings),
@@ -1679,34 +1692,38 @@ class Handler(BaseHTTPRequestHandler):
         password = data.get("password")
         if not isinstance(password,str) or len(password)>256:
             password = ""
+        failure = None
         with db_session() as db:
             throttle = db.execute("SELECT attempts,window_started_at,locked_until FROM login_throttles WHERE email=?",
                                   (email,)).fetchone()
             stamp = now()
             if throttle and throttle["locked_until"] and throttle["locked_until"] > stamp:
-                return json_response(self,{"error":"Too many sign-in attempts. Please wait and try again."},429)
-            if throttle and throttle["window_started_at"] < (datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(timespec="seconds"):
-                db.execute("DELETE FROM login_throttles WHERE email=?",(email,))
-                throttle = None
-            row = db.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE",(email,)).fetchone()
-            # The dummy hash prevents user enumeration through a noticeably cheaper failed login.
-            valid = verify_password(password,row["password_hash"]) if row else verify_password(
-                password,"pbkdf2_sha256$310000$MDEyMzQ1Njc4OWFiY2RlZg==$AAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-            if not row or not row["active"] or not valid:
-                attempts = (throttle["attempts"] if throttle else 0) + 1
-                locked_until = (datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat(timespec="seconds") if attempts >= 10 else None
-                start = throttle["window_started_at"] if throttle else stamp
-                db.execute("""INSERT INTO login_throttles(email,attempts,window_started_at,locked_until)
-                  VALUES (?,?,?,?) ON CONFLICT(email) DO UPDATE SET attempts=excluded.attempts,
-                  window_started_at=excluded.window_started_at,locked_until=excluded.locked_until""",
-                  (email,attempts,start,locked_until))
-                if attempts>=10:
-                    return json_response(self,{"error":"Too many sign-in attempts. Please wait and try again."},429)
-                return json_response(self,{"error":"Email or password is incorrect."},401)
-            db.execute("DELETE FROM login_throttles WHERE email=?",(email,))
-            token,csrf,expires = make_session(db,row["id"])
-            record_audit(db,row["id"],"login","session")
-            user = user_payload(row,db)
+                failure = ({"error":"Too many sign-in attempts. Please wait and try again."},429)
+            else:
+                if throttle and throttle["window_started_at"] < (datetime.now(timezone.utc)-timedelta(minutes=15)).isoformat(timespec="seconds"):
+                    db.execute("DELETE FROM login_throttles WHERE email=?",(email,))
+                    throttle = None
+                row = db.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE",(email,)).fetchone()
+                # The dummy hash prevents user enumeration through a noticeably cheaper failed login.
+                valid = verify_password(password,row["password_hash"]) if row else verify_password(
+                    password,"pbkdf2_sha256$310000$MDEyMzQ1Njc4OWFiY2RlZg==$AAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                if not row or not row["active"] or not valid:
+                    attempts = (throttle["attempts"] if throttle else 0) + 1
+                    locked_until = (datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat(timespec="seconds") if attempts >= 10 else None
+                    start = throttle["window_started_at"] if throttle else stamp
+                    db.execute("""INSERT INTO login_throttles(email,attempts,window_started_at,locked_until)
+                      VALUES (?,?,?,?) ON CONFLICT(email) DO UPDATE SET attempts=excluded.attempts,
+                      window_started_at=excluded.window_started_at,locked_until=excluded.locked_until""",
+                      (email,attempts,start,locked_until))
+                    failure = ({"error":"Too many sign-in attempts. Please wait and try again."},429) if attempts>=10 else \
+                      ({"error":"Email or password is incorrect."},401)
+                else:
+                    db.execute("DELETE FROM login_throttles WHERE email=?",(email,))
+                    token,csrf,expires = make_session(db,row["id"])
+                    record_audit(db,row["id"],"login","session")
+                    user = user_payload(row,db)
+        if failure:
+            return json_response(self,failure[0],failure[1])
         return json_response(self,{"user":user,"csrf_token":csrf,"expires_at":expires},
                              headers=self.cookie_headers(token))
 

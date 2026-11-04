@@ -276,6 +276,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.request(f"/api/reports/{rid}", {
             "action":"verify","approved":True,"checks":{str(i):True for i in range(1,6)},"notes":"All five checks pass."
         }, "POST", self.inspector)[0],200)
+        metrics=self.request("/api/analytics",session=self.admin)[1]["analytics"]
+        self.assertEqual(metrics["inspection_count"],2)
+        self.assertEqual(metrics["inspection_approved_count"],1)
+        self.assertEqual(metrics["inspection_rework_count"],1)
+        self.assertEqual(metrics["inspection_approval_rate"],50.0)
+        self.assertEqual(metrics["rework_rate"],50.0)
         with app.db_session() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM inspections WHERE report_id=?",(rid,)).fetchone()[0],2)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM repair_submissions WHERE report_id=?",(rid,)).fetchone()[0],2)
@@ -356,6 +362,27 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(metrics["verified_resolutions"],0)
         self.assertIsNone(metrics["average_resolution_hours"])
         self.assertIn("default 168 hours",metrics["definitions"]["overdue"])
+
+    def test_analytics_normalizes_legacy_department_labels(self):
+        first_code, first, _ = self.new_report(
+            category="Roads and Public Infrastructure",
+            subcategory="Potholes and damaged roads",
+            title="First road issue", area="North ward", address="North sample road",
+            description="A deep pothole is damaging the northbound public road surface near the market.",
+            latitude=18.0,longitude=73.0)
+        second_code, second, _ = self.new_report(
+            category="Roads and Public Infrastructure",
+            subcategory="Damaged road signs",
+            title="Second road issue", area="South ward", address="South sample road",
+            description="A faded directional sign is difficult to read beside the southern public junction.",
+            latitude=19.0,longitude=74.0)
+        self.assertEqual((first_code,second_code),(201,201))
+        with app.db_session() as db:
+            db.execute("UPDATE reports SET department='roads' WHERE id=?",(first["report"]["id"],))
+            db.execute("UPDATE reports SET department='Roads and Engineering' WHERE id=?",(second["report"]["id"],))
+        workload=self.request("/api/analytics",session=self.admin)[1]["analytics"]["department_workload"]
+        roads=[row for row in workload if row["department"]=="Roads and Engineering"]
+        self.assertEqual(roads,[{"department":"Roads and Engineering","complaint_count":2}])
 
     def test_fresh_database_startup_does_not_seed_demo_reports(self):
         with app.db_session() as db:
