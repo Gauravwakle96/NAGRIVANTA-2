@@ -76,7 +76,10 @@
 
 /* Jury presentation refinements: contrast, evidence previews and stable responsive controls */
 :root{--muted:#53665e}
-.brand small,.profile small{color:#586b63}.auth-tab{color:#52645c}.side-caption{color:#61746b}.sidebar-note{color:#586b63}
+.brand small,.profile small{color:#586b63}.brand.brand-light small{color:#d7ede6}.auth-tab{color:#52645c}.side-caption{color:#61746b}.sidebar-note{color:#586b63}
+.auth-story{background:linear-gradient(145deg,#104b43,#095a50)}
+.demo-role-card p,.hint,.stack-form .hint,.assistant-panel>header small{color:var(--muted)}
+.count-badge{background:#ad4036}
 .page-heading p,.section-heading p{color:var(--muted)}.stat-card small{color:#53675f}.stat-card span{color:#62756c}
 .report-summary{color:#52665e}.report-meta{color:#586c64}.feedback-form>p{color:#586b63}.footer-note{color:#5d6e66}th{color:#596b63}.portal-content{min-width:0}
 .status-badge{color:#4c5e56}.status-submitted{color:#76500f}.status-assigned{color:#35598a}.status-in_progress{color:#0e6254}
@@ -95,6 +98,9 @@
 .notification-message{display:block;margin:5px 0;color:var(--muted);font-size:12px;line-height:1.5}
 .notification-body time{color:var(--muted)}
 .notification-open{display:block;margin-top:6px;color:var(--green-dark);font-size:12px;font-weight:700;text-decoration:underline;text-underline-offset:2px}
+.admin-table td small{color:var(--muted)}
+.activity-log-scroll{max-height:28rem}
+.activity-log-scroll th{position:sticky;top:0}
 @media(max-width:950px){
   .topbar-tools{min-width:0;gap:7px}.demo-tools .demo-ribbon{display:none}.demo-tools{min-width:0}.demo-switch-label{min-width:0}.demo-switch-label select{max-width:145px}
   .analytics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

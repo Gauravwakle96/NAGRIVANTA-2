@@ -102,13 +102,14 @@ function formatDate(value) {
   const date = new Date(value); return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
 }
 function formatDurationHours(value) {
-  const hours=Number(value);
-  if(!Number.isFinite(hours))return '—';
-  if(hours===0)return '< 1 min';
-  if(hours<1)return `${Math.max(1,Math.round(hours*60))} min`;
-  if(hours<24)return `${Number.isInteger(hours)?hours:hours.toFixed(1)} h`;
-  const days=Math.floor(hours/24),remaining=Math.round(hours%24);
-  return `${days}d${remaining?` ${remaining}h`:''}`;
+  if (!Number.isFinite(value)) return '—';
+  if (value < 1/60) return '< 1 min';
+  const minutes = Math.round(value * 60);
+  if (minutes < 60) return `${minutes} min`;
+  if (value < 24) return `${Math.round(value * 10) / 10} h`;
+  const hours = Math.round(value);
+  const days = Math.floor(hours / 24), remaining = hours % 24;
+  return `${days}d${remaining ? ` ${remaining}h` : ''}`;
 }
 function evidenceLink(id, label) {
   if (!id) return `<div class="evidence-placeholder">No ${escapeHTML(label.toLowerCase())} attached</div>`;
@@ -145,14 +146,14 @@ const guidedSteps = [
   {role:'field_worker',title:'Step 3 · Field Worker',copy:'Start your assigned sample work, then submit a repair note and synthetic evidence.'},
   {role:'inspector',title:'Step 4 · Inspector',copy:'Review the repair record and checklist. Approve only when every check passes, or request rework.'},
   {role:'citizen',title:'Step 5 · Citizen follow-up',copy:'Review the persisted timeline and notification. A verified sample is available for optional satisfaction feedback.'},
-  {role:'system_admin',title:'Step 6 · System Administrator',copy:'Explore synthetic-only operational metrics and audit events. Global account and configuration changes are disabled.'}
+  {role:'system_admin',title:'Step 6 · System Administrator',copy:'Review the demo accounts, sample routing rules, and activity in Analytics.'}
 ];
 const roleGuidance = {
   citizen:'Your reports are private to this demo citizen. Submit a sample complaint to see the real workflow and timeline.',
   municipal_admin:'Review synthetic submissions and assign only to the field worker created inside this demo session.',
   field_worker:'Only work assigned to this demo field-worker account appears here. Repair submissions use the real workflow.',
   inspector:'Review synthetic repair submissions. Inspection decisions are persisted and rework history is retained.',
-  system_admin:'This restricted demo role can inspect synthetic-only metrics and audit history; global administration is disabled.'
+  system_admin:'Review the demo accounts, sample routing rules, and activity in Analytics.'
 };
 function renderDemoGuide() {
   const root=$('#demoGuide');
@@ -192,14 +193,23 @@ async function resetDemo() {
 }
 async function renderDemoSystemAdmin() {
   const isCurrent = captureView();
-  const {analytics:a,audit_events:audit,demo_notice}=await api('/api/demo/overview');
+  const {analytics, audit_events, notification_metrics, configuration} = await api('/api/demo/overview');
   if (!isCurrent()) return;
-  const satisfaction=a.satisfaction||{};
-  const rows=audit.slice(0,20).map(item=>`<tr><td>${escapeHTML(formatDate(item.created_at))}</td><td>${escapeHTML(item.actor||'Demo system')}</td><td>${escapeHTML(item.action)}</td><td>${escapeHTML(item.entity_type)} ${escapeHTML(item.entity_id||'')}</td></tr>`).join('');
-  $('#viewRoot').innerHTML=heading('DEMO SYSTEM ADMIN','Synthetic operations overview',demo_notice)+
-    `<section class="stat-grid">${statCard('Synthetic reports',a.total,'This isolated session only')}${statCard('Verified samples',a.verified_resolutions,'Not real municipal output')}${statCard('Inspection decisions',a.inspection_count,'Synthetic workflow events')}${statCard('Feedback samples',satisfaction.synthetic_feedback_count,'Synthetic only')}${statCard('Sample average rating',satisfaction.synthetic_average_rating??'—','Not citizen satisfaction data')}</section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>Demo audit activity</h2><p>Actions recorded only for this synthetic demo group.</p></div></div><div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Record</th></tr></thead><tbody>${rows||'<tr><td colspan="4">No demo audit activity yet.</td></tr>'}</tbody></table></div></section>`+
-    `<aside class="note-box"><b>Restricted public demo</b><p>Account management, global routing configuration, and real-workspace records are not accessible from this synthetic role.</p></aside>`;
+  const accounts = configuration.users.map(user => `<tr>
+    <td><b>${escapeHTML(user.display_name)}</b></td>
+    <td>${escapeHTML(tr(roleLabels[user.role]))}</td>
+    <td>${departmentRoles.has(user.role) ? 'Demo departments' : '—'}</td>
+    <td>${user.active ? 'Active' : 'Inactive'}</td>
+  </tr>`).join('');
+  $('#viewRoot').innerHTML = heading('DEMO SYSTEM ADMIN', 'Configuration and access',
+    'Demo accounts and sample settings are read-only.',
+    '<button class="button primary" type="button" data-view="analytics">View analytics</button>') +
+    complaintSummary(analytics) +
+    adminPanel('User access', 'Sample accounts for this demo session.',
+      adminTable('User access', ['Account', 'Role', 'Department', 'Access'], accounts, 'No users available.')) +
+    configurationPanels(configuration) +
+    notificationMonitoring(notification_metrics) +
+    activityLog(audit_events, true);
 }
 const faqAnswers = {
   en:{
@@ -686,13 +696,154 @@ async function renderComplaintDetail(reportId) {
 }
 async function renderAnalytics() {
   const isCurrent = captureView();
-  const {analytics:a}=await api('/api/analytics');const root=$('#viewRoot'),satisfaction=a.satisfaction||{};
+  const systemAdmin = state.user.role === 'system_admin';
+  const demo = state.isDemo;
+  let data, events = [];
+  if (systemAdmin && demo) {
+    data = await api('/api/demo/overview');
+    events = data.audit_events;
+  } else if (systemAdmin) {
+    const [metrics, audit] = await Promise.all([api('/api/analytics'), api('/api/admin/audit')]);
+    data = metrics;
+    events = audit.events;
+  } else {
+    data = await api('/api/analytics');
+  }
   if (!isCurrent()) return;
-  const openTotal=a.department_workload.reduce((sum,d)=>sum+d.complaint_count,0);
-  const workload=a.department_workload.map(d=>`<div class="workload-row"><span>${escapeHTML(d.department)}</span><b>${d.complaint_count}</b><div class="workload-track"><i style="width:${openTotal?Math.min(100,d.complaint_count/openTotal*100):0}%"></i></div></div>`).join('');
-  const ratings=satisfaction.feedback_count?[5,4,3,2,1].map(rating=>`<div class="workload-row"><span>${rating} / 5</span><b>${satisfaction.rating_distribution?.[String(rating)]||0}</b><div class="workload-track"><i style="width:${(satisfaction.rating_distribution?.[String(rating)]||0)/satisfaction.feedback_count*100}%"></i></div></div>`).join(''):'<div class="analytics-empty"><b>No citizen feedback yet</b><p>Ratings appear after a citizen responds to a verified complaint.</p></div>';
-  root.innerHTML=heading('MEASUREMENT','Operational analytics','Calculated from persisted complaint and inspection records; values are not fabricated.')+
-    `<section class="stat-grid analytics-grid">${statCard('Resolution rate',a.resolution_rate===null?'—':`${a.resolution_rate}%`,'Verified / all reports')}${statCard('Average resolution',formatDurationHours(a.average_resolution_hours),'Verified complaints only')}${statCard('Inspection approval',a.inspection_approval_rate===null?'—':`${a.inspection_approval_rate}%`,a.inspection_count?`${a.inspection_approved_count} of ${a.inspection_count} decisions approved`:'No inspection decisions')}${statCard('Rework rate',a.rework_rate===null?'—':`${a.rework_rate}%`,a.inspection_count?`${a.inspection_rework_count} of ${a.inspection_count} decisions returned`:'No inspection decisions')}${statCard('Awaiting assignment',a.awaiting_assignment,'Submitted')}${statCard('Overdue',a.overdue,'Configured escalation thresholds')}${statCard('Average citizen rating',satisfaction.average_rating??'—',satisfaction.feedback_count?`${satisfaction.feedback_count} recorded response${satisfaction.feedback_count===1?'':'s'}`:'No responses recorded')}${statCard('Synthetic feedback','Excluded','Shown only in the isolated demo overview')}</section><section class="panel"><div class="section-heading"><div><h2>Department workload</h2><p>Open complaints by current or suggested department</p></div></div>${workload||'<div class="analytics-empty"><b>No open complaints</b><p>Department workload will appear when open records are available.</p></div>'}</section><section class="panel"><div class="section-heading"><div><h2>Citizen rating distribution</h2><p>Verified complaints with feedback only; no-response complaints are excluded.</p></div></div>${ratings}</section><details class="definitions"><summary>Metric definitions and caveats</summary><ul>${Object.entries(a.definitions).map(([key,value])=>`<li><b>${escapeHTML(key.replaceAll('_',' '))}:</b> ${escapeHTML(value)}</li>`).join('')}</ul></details>`;
+  const a = data.analytics;
+  const satisfaction = a.satisfaction;
+  const showSampleRatings = systemAdmin && demo;
+  const count = showSampleRatings ? satisfaction.synthetic_feedback_count : satisfaction.feedback_count;
+  const average = showSampleRatings ? satisfaction.synthetic_average_rating : satisfaction.average_rating;
+  const distribution = showSampleRatings ? satisfaction.synthetic_rating_distribution : satisfaction.rating_distribution;
+  const ratings = count ? [5,4,3,2,1].map(rating =>
+    metricBar(`${rating} / 5`, distribution[rating], count)
+  ).join('') : analyticsEmpty('No citizen feedback yet');
+  const workload = a.department_workload.map(department =>
+    metricBar(department.department, department.complaint_count, a.pending)
+  ).join('');
+  const percentage = value => value == null ? '—' : `${value}%`;
+  const inspectionTotal = a.inspection_count;
+  const cards = [
+    ['Resolution rate', percentage(a.resolution_rate), 'Verified / all reports'],
+    ['Average resolution', formatDurationHours(a.average_resolution_hours),
+      a.average_resolution_hours == null ? 'No verified resolution time available' : 'Verified complaints only'],
+    ['Inspection approval', percentage(a.inspection_approval_rate),
+      inspectionTotal ? `${a.inspection_approved_count} / ${inspectionTotal} ${tr('decisions approved')}` : 'No inspection decisions'],
+    ['Rework rate', percentage(a.rework_rate),
+      inspectionTotal ? `${a.inspection_rework_count} / ${inspectionTotal} ${tr('decisions returned')}` : 'No inspection decisions'],
+    ['Awaiting assignment', a.awaiting_assignment, 'Submitted'],
+    ['Overdue', a.overdue, 'Configured escalation thresholds'],
+    [showSampleRatings ? 'Sample average rating' : 'Average citizen rating', average,
+      count ? `${count} ${tr(count === 1 ? 'recorded response' : 'recorded responses')}` : 'No responses recorded'],
+  ];
+  const statuses = {...statusLabels};
+  for (const status of Object.keys(a.status_counts)) {
+    if (!Object.hasOwn(statuses, status)) statuses[status] = status.replaceAll('_', ' ');
+  }
+  const breakdown = Object.entries(statuses).map(([status, label]) =>
+    metricBar(tr(label), a.status_counts[status] ?? 0, a.total)
+  ).join('');
+  $('#viewRoot').innerHTML = heading('MEASUREMENT', demo ? 'Demo analytics' : 'Operational analytics',
+    demo ? 'Synthetic metrics for this isolated interactive session only.' : 'Calculated from saved complaint and inspection records.') +
+    (systemAdmin ? complaintSummary(a) + adminPanel('Complaint status', 'Current stage for each complaint.', breakdown) : '') +
+    `<section class="stat-grid analytics-grid">${cards.map(([label,value,note]) => statCard(tr(label), value, tr(note))).join('')}</section>` +
+    (systemAdmin ? activityLog(events, demo, demo ? 40 : 200) : '') +
+    adminPanel('Department workload', 'Open complaints by current or suggested department',
+      workload || analyticsEmpty('No open complaints')) +
+    adminPanel('Citizen rating distribution', showSampleRatings ? 'Feedback from this demo session.' :
+      'Verified complaints with citizen feedback. Synthetic feedback is excluded.', ratings) +
+    `<details class="definitions"><summary>Metric definitions and caveats</summary><ul>${Object.entries(a.definitions).map(([key,value]) =>
+      `<li><b>${escapeHTML(key.replaceAll('_',' '))}:</b> ${escapeHTML(value)}</li>`
+    ).join('')}</ul></details>`;
+}
+function metricBar(label, count, total) {
+  const width = total ? Math.min(100, count / total * 100) : 0;
+  return `<div class="workload-row"><span>${escapeHTML(label)}</span><b>${escapeHTML(count)}</b>
+    <div class="workload-track" aria-hidden="true"><i style="width:${width}%"></i></div></div>`;
+}
+function analyticsEmpty(text) {
+  return `<div class="analytics-empty"><b>${escapeHTML(tr(text))}</b></div>`;
+}
+function complaintSummary(analytics) {
+  const cards = [
+    ['Total complaints', analytics.total, 'All statuses'],
+    ['Verified resolutions', analytics.verified_resolutions, 'Inspector approved'],
+    ['Open complaints', analytics.pending, 'Awaiting verified closure'],
+  ];
+  return `<section class="stat-grid" aria-label="${escapeHTML(tr('Complaint summary'))}">
+    ${cards.map(([label,value,note]) => statCard(tr(label), value, tr(note))).join('')}</section>`;
+}
+function adminPanel(title, description, content) {
+  return `<section class="panel"><div class="section-heading"><div>
+    <h2>${escapeHTML(tr(title))}</h2><p>${escapeHTML(tr(description))}</p>
+  </div></div>${content}</section>`;
+}
+function adminTable(label, columns, rows, emptyText, scrollClass = '') {
+  const headings = columns.map(column => `<th scope="col">${escapeHTML(tr(column))}</th>`).join('');
+  const empty = `<tr><td colspan="${columns.length}">${escapeHTML(tr(emptyText))}</td></tr>`;
+  return `<div class="table-wrap admin-table ${scrollClass}" role="region" aria-label="${escapeHTML(tr(label))}" tabindex="0">
+    <table><thead><tr>${headings}</tr></thead><tbody>${rows || empty}</tbody></table></div>`;
+}
+function activityLog(events, demo, limit = 25) {
+  const actions = {
+    report_submitted: 'Report submitted',
+    report_assigned: 'Work order assigned',
+    work_started: 'Work started',
+    repair_submitted: 'Repair evidence submitted',
+    inspection_approved: 'Repair verified',
+    inspection_rejected: 'Returned for rework',
+    citizen_feedback_submitted: 'Citizen feedback submitted',
+    login: 'Signed in',
+    password_changed: 'Password changed',
+    account_registered: 'Citizen account registered',
+    user_created: 'Staff account created',
+    user_updated: 'Account access updated',
+    bootstrap_admin_created: 'System administrator created',
+    admin_created_cli: 'System administrator created',
+    category_configured: 'Routing rule saved',
+    department_configured: 'Department saved',
+    demo_group_initialized: 'Demo cases seeded',
+    demo_session_started: 'Demo session started',
+    demo_role_switched: 'Demo role switched',
+    demo_reset: 'Demo session reset',
+  };
+  const rows = events.slice(0, limit).map(item => {
+    const action = Object.hasOwn(actions, item.action) ? actions[item.action] : item.action.replaceAll('_', ' ');
+    const record = item.entity_type === 'report' ? item.entity_id :
+      [tr(item.entity_type), item.entity_type === 'demo' ? '' : item.entity_id].filter(Boolean).join(' ');
+    const sample = item.details?.seeded === true ? `<small>${escapeHTML(tr('Sample event'))}</small>` : '';
+    return `<tr><td>${escapeHTML(formatDate(item.created_at))}</td>
+      <td>${escapeHTML(item.actor || tr('System'))}</td><td>${escapeHTML(tr(action))}${sample}</td>
+      <td>${escapeHTML(record || '—')}</td></tr>`;
+  }).join('');
+  const label = 'Activity log';
+  const description = demo ? 'Recorded actions in this demo session.' : 'Recorded actions in the signed-in workspace.';
+  return adminPanel(label, description,
+    adminTable(label, ['Timestamp', 'Actor', 'Action', 'Record'], rows, 'No audit events recorded.', 'activity-log-scroll'));
+}
+function configurationPanels(config, departmentForm = '', routingForm = '') {
+  const departmentRows = config.departments.map(department =>
+    `<tr><td>${escapeHTML(department.name)}</td><td>${escapeHTML(department.id)}</td><td>${department.active ? 'Active' : 'Inactive'}</td></tr>`
+  ).join('');
+  const categoryRows = config.categories.map(category =>
+    `<tr><td>${escapeHTML(category.category)}<small>${escapeHTML(category.subcategory)}</small></td>
+      <td>${escapeHTML(category.department)}</td><td>${escapeHTML(category.default_priority)}</td>
+      <td>${escapeHTML(category.escalation_hours)} h</td><td>${category.active ? 'Active' : 'Inactive'}</td></tr>`
+  ).join('');
+  return adminPanel('Departments', state.isDemo ? 'Default departments in the sample catalog.' :
+    'Configure the departments available to complaint routing and assignment.',
+    departmentForm + adminTable('Departments', ['Name', 'ID', 'Status'], departmentRows, 'No departments available.')) +
+    adminPanel('Routing configuration', state.isDemo ? 'Sample rules for department suggestions, priority and escalation.' :
+      'Rule-based suggestions for department routing. Department decisions require human review.',
+    routingForm + adminTable('Routing configuration', ['Category', 'Current department', 'Priority', 'Escalation', 'Status'],
+      categoryRows, 'No routing rules available.'));
+}
+function notificationMonitoring(metrics) {
+  const rows = metrics.map(event => `<tr><td>${escapeHTML(event.kind.replaceAll('_', ' '))}</td>
+    <td>${escapeHTML(event.total)}</td><td>${escapeHTML(event.unread)}</td><td>${escapeHTML(formatDate(event.latest))}</td></tr>`).join('');
+  return adminPanel('Notification monitoring', 'Delivery is in-app only.',
+    adminTable('Notification monitoring', ['Event type', 'Total', 'Unread', 'Latest'], rows, 'No notification records.'));
 }
 async function renderAdmin() {
   const isCurrent = captureView();
@@ -700,17 +851,16 @@ async function renderAdmin() {
   if (!isCurrent()) return;
   const deptOptions=config.departments.filter(d=>d.active).map(d=>`<option value="${escapeHTML(d.id)}">${escapeHTML(d.name)}</option>`).join('');
   const userRows=users.users.map(u=>`<tr data-user="${escapeHTML(u.id)}"><td><b>${escapeHTML(u.display_name)}</b><small>${escapeHTML(u.email)}</small></td><td><select class="user-role" aria-label="Role for ${escapeHTML(u.display_name)}">${Object.entries(roleLabels).map(([k,v])=>`<option value="${k}" ${u.role===k?'selected':''}>${v}</option>`).join('')}</select></td><td><select class="user-department" aria-label="Department for ${escapeHTML(u.display_name)}"><option value="">No department</option>${config.departments.filter(d=>d.active).map(d=>`<option value="${escapeHTML(d.id)}" ${u.department_id===d.id?'selected':''}>${escapeHTML(d.name)}</option>`).join('')}</select></td><td><label class="switch"><input class="user-active" type="checkbox" ${u.active?'checked':''} aria-label="Active ${escapeHTML(u.display_name)}"><span>${u.active?'Active':'Inactive'}</span></label></td><td><button class="button secondary small" data-save-user>Save</button></td></tr>`).join('');
-  const categoryRows=config.categories.map(c=>`<tr><td>${escapeHTML(c.category)}<small>${escapeHTML(c.subcategory)}</small></td><td>${escapeHTML(c.department)}</td><td>${c.default_priority}</td><td>${c.escalation_hours} h</td><td>${c.active?'Active':'Inactive'}</td></tr>`).join('');
-  const departmentRows=config.departments.map(d=>`<tr><td>${escapeHTML(d.name)}</td><td>${escapeHTML(d.id)}</td><td>${d.active?'Active':'Inactive'}</td></tr>`).join('');
-  const auditRows=audit.events.slice(0,25).map(e=>`<tr><td>${escapeHTML(formatDate(e.created_at))}</td><td>${escapeHTML(e.actor||'System')}</td><td>${escapeHTML(e.action)}</td><td>${escapeHTML(e.entity_type)} ${escapeHTML(e.entity_id||'')}</td></tr>`).join('');
-  const notificationRows=notificationData.notification_metrics.map(n=>`<tr><td>${escapeHTML(n.kind)}</td><td>${n.total}</td><td>${n.unread||0}</td><td>${escapeHTML(formatDate(n.latest))}</td></tr>`).join('');
-  root.innerHTML=heading('SYSTEM ADMINISTRATION','Configuration and access','Manage user roles, routing rules and review the auditable system activity.')+
+  const departmentForm = `<form id="departmentForm" class="inline-form"><label>Department name<input name="name" required minlength="2" maxlength="100"></label><label>Department ID <small>Optional; generated from name</small><input name="id" maxlength="80" pattern="[a-z0-9\\-]{2,80}"></label><label class="switch"><input name="active" type="checkbox" checked><span>Active</span></label><button class="button primary small" type="submit">Save department</button></form>`;
+  const routingForm = `<form id="categoryForm" class="inline-form"><label>Category<input name="category" required maxlength="120"></label><label>Subcategory<input name="subcategory" required maxlength="160"></label><label>Department<select name="department_id">${deptOptions}</select></label><label>Default priority 0–100<input name="default_priority" type="number" min="0" max="100" value="40" required></label><label>Escalation hours<input name="escalation_hours" type="number" min="1" max="8760" value="168" required></label><label>Keywords<input name="keywords" maxlength="500" placeholder="e.g. pothole road damage"></label><label class="switch"><input name="active" type="checkbox" checked><span>Active</span></label><button class="button primary small" type="submit">Save routing rule</button></form>`;
+  root.innerHTML=heading('SYSTEM ADMINISTRATION','Configuration and access','Manage user roles, routing rules and review the auditable system activity.',
+    '<button class="button primary" type="button" data-view="analytics">View analytics</button>')+
     `<section class="panel"><div class="section-heading"><div><h2>Create staff account</h2><p>Only system administrators can create privileged accounts. Municipal staff need an active department.</p></div></div><form id="userCreateForm" class="inline-form"><label>Display name<input name="display_name" required minlength="2" maxlength="80"></label><label>Email<input name="email" type="email" required maxlength="254"></label><label>Temporary password<input name="password" type="password" required minlength="12" maxlength="256"></label><label>Role<select name="role">${Object.entries(roleLabels).filter(([k])=>k!=='citizen').map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>Department<select name="department_id"><option value="">Select a department</option>${deptOptions}</select></label><button class="button primary small" type="submit">Create account</button></form></section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>User access</h2><p>Department scope is enforced by the API; legacy staff without a department must be assigned one here.</p></div></div><div class="table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Department</th><th>Access</th><th></th></tr></thead><tbody>${userRows||'<tr><td colspan="5">No users available.</td></tr>'}</tbody></table></div></section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>Departments</h2><p>Configure the departments available to complaint routing and assignment.</p></div></div><form id="departmentForm" class="inline-form"><label>Department name<input name="name" required minlength="2" maxlength="100"></label><label>Department ID <small>Optional; generated from name</small><input name="id" maxlength="80" pattern="[a-z0-9-]{2,80}"></label><label class="switch"><input name="active" type="checkbox" checked><span>Active</span></label><button class="button primary small" type="submit">Save department</button></form><div class="table-wrap"><table><thead><tr><th>Name</th><th>ID</th><th>Status</th></tr></thead><tbody>${departmentRows}</tbody></table></div></section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>Routing configuration</h2><p>Rule-based suggestions, not an AI model. Department decisions require human review.</p></div></div><form id="categoryForm" class="inline-form"><label>Category<input name="category" required maxlength="120"></label><label>Subcategory<input name="subcategory" required maxlength="160"></label><label>Department<select name="department_id">${deptOptions}</select></label><label>Default priority 0–100<input name="default_priority" type="number" min="0" max="100" value="40" required></label><label>Escalation hours<input name="escalation_hours" type="number" min="1" max="8760" value="168" required></label><label>Keywords<input name="keywords" maxlength="500" placeholder="e.g. pothole road damage"></label><label class="switch"><input name="active" type="checkbox" checked><span>Active</span></label><button class="button primary small" type="submit">Save routing rule</button></form><div class="table-wrap"><table><thead><tr><th>Category</th><th>Current department</th><th>Priority</th><th>Escalation</th><th>Status</th></tr></thead><tbody>${categoryRows}</tbody></table></div></section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>Notification monitoring</h2><p>Delivery is in-app only; no email, SMS or external service is configured.</p></div></div><div class="table-wrap"><table><thead><tr><th>Event type</th><th>Total</th><th>Unread</th><th>Latest</th></tr></thead><tbody>${notificationRows||'<tr><td colspan="4">No notification records.</td></tr>'}</tbody></table></div></section>`+
-    `<section class="panel"><div class="section-heading"><div><h2>Recent audit events</h2><p>Most recent 25 of up to 200 retained events</p></div></div><div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Record</th></tr></thead><tbody>${auditRows||'<tr><td colspan="4">No audit events recorded.</td></tr>'}</tbody></table></div></section>`;
+    adminPanel('User access', 'Department scope is enforced by the API. Assign a department to staff who have none.',
+      adminTable('User access', ['Account', 'Role', 'Department', 'Access', 'Actions'], userRows, 'No users available.')) +
+    configurationPanels(config, departmentForm, routingForm) +
+    notificationMonitoring(notificationData.notification_metrics) +
+    activityLog(audit.events, false);
   $('#userCreateForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const body=Object.fromEntries(f);if(!departmentRoles.has(body.role))body.department_id=null;try{await api('/api/admin/users',{method:'POST',body});showToast('Account created.');await renderAdmin();}catch(err){showToast(err.message,true);}});
   $('#categoryForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const body=Object.fromEntries(f);body.default_priority=Number(body.default_priority);body.escalation_hours=Number(body.escalation_hours);body.active=f.has('active');try{await api('/api/admin/config/categories',{method:'POST',body});showToast('Routing rule saved.');await renderAdmin();}catch(err){showToast(err.message,true);}});
   $('#departmentForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const body=Object.fromEntries(f);body.active=f.has('active');if(!body.id)delete body.id;try{await api('/api/admin/config/departments',{method:'POST',body});showToast('Department saved.');await renderAdmin();}catch(err){showToast(err.message,true);}});

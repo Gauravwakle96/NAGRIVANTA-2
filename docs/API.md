@@ -41,7 +41,7 @@ Statuses: `submitted`, `assigned`, `in_progress`, `repair_submitted`, `needs_rew
 - `GET /api/notifications` — current user's notifications and unread count. A notification has `can_open_report: true` when its complaint is accessible under the current role and session.
 - `POST /api/notifications/{id}` — mark that recipient's notification read.
 - `GET /api/workers` — municipal/system staff; active field workers scoped to the ordinary municipal administrator's department or the current demo group.
-- `GET /api/analytics` — municipal/system staff; actual database metrics and definitions, scoped to the ordinary municipal administrator's department or the current demo group.
+- `GET /api/analytics` — municipal/system staff; database metrics, current complaint counts by status, and metric definitions, scoped to the ordinary municipal administrator's department or the current demo group.
 - Satisfaction metrics separate ordinary feedback from synthetic demo feedback. Missing feedback is not a zero rating.
 - `GET /api/admin/users`, `POST /api/admin/users`, `POST /api/admin/users/{id}` — system administrator only; list/create/update role, active state, and department assignment.
 - `GET /api/admin/config` — system administrator only; configured categories/departments.
@@ -50,7 +50,7 @@ Statuses: `submitted`, `assigned`, `in_progress`, `repair_submitted`, `needs_rew
 - `GET /api/admin/audit` — system administrator only; recent audit entries.
 - `GET /api/admin/notifications` — system administrator only; in-app notification totals grouped by event type.
 - `POST /api/demo/switch` — authenticated demo user only; `{role}` switches to another pre-created server-side identity in the same group, rotates the session and CSRF token, and cannot be used by ordinary accounts.
-- `GET /api/demo/overview` — demo System Administrator only; returns synthetic-only analytics and audit events. Global account/configuration endpoints are denied to all demo roles.
+- `GET /api/demo/overview` — demo System Administrator only; returns this session's analytics, latest 40 audit events and notification totals, plus demo account names/roles and a read-only sample catalog. Seeded audit entries have `details.seeded: true`. Global account/configuration endpoints are denied to all demo roles.
 - `POST /api/demo/reset` — demo user resets only the report/evidence/history records for its authenticated group. Ordinary System Administrators may still reset legacy ungrouped synthetic examples with `NAGRIVANTA_DEMO_RESET=1`; that legacy operation refuses to run when ordinary records or isolated public demo groups exist.
 
 All admin and workflow writes require a valid session and CSRF token. Errors are returned as bounded JSON messages; internal exception details are not returned to clients.

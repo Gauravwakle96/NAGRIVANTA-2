@@ -113,7 +113,7 @@ To demonstrate durable persistence, use a Render service/plan that supports a pe
 
 ## Judge demonstration
 
-Open `/`, choose **Explore Live Demo**, then select **Start Guided Tour** (begins as Citizen) or open a specific role portal. Use the role selector in the top bar to switch between the five server-side demo identities. Submit a clearly synthetic complaint as Citizen, assign it as Municipal Administrator, submit repair evidence as Field Worker, and approve or return it as Inspector. The Citizen portal displays the stored timeline, notifications and post-verification feedback form. The System Administrator view is limited to synthetic metrics and audit events; account management and global configuration stay disabled. **Reset demo** affects only this group; **Exit demo** signs out. See [`docs/DEMO.md`](docs/DEMO.md) for the walkthrough.
+Open `/`, choose **Explore Live Demo**, then select **Start Guided Tour** (begins as Citizen) or open a specific role portal. Use the role selector in the top bar to switch between the five server-side demo identities. Submit a clearly synthetic complaint as Citizen, assign it as Municipal Administrator, submit repair evidence as Field Worker, and approve or return it as Inspector. The Citizen portal displays the stored timeline, notifications and post-verification feedback form. The demo System Administrator can review sample accounts and a read-only routing catalog, plus this session’s metrics, notification totals and audit events. **Reset demo** affects only this group; **Exit demo** signs out. See [`docs/DEMO.md`](docs/DEMO.md) for the walkthrough.
 
 ## Working branch
 

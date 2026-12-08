@@ -16,7 +16,7 @@ Each launch creates five distinct demo accounts with generated credentials that 
 3. **Field Worker** — open assigned work, start a job, submit a completion note and an isolated private image. The records use the existing persisted workflow.
 4. **Inspector** — inspect evidence and the five-check checklist. Approve only when all checks pass or fail a check and request rework.
 5. **Citizen follow-up** — return to the same demo citizen. See the status, chronological workflow history and related in-app notifications. A verified sample can accept one satisfaction rating with an optional comment.
-6. **System Administrator** — inspect only the demo group's synthetic operational metrics and audit events. Global account management and routing configuration are deliberately disabled in this public role.
+6. **System Administrator** — review the demo accounts, a read-only sample catalog of departments and routing rules, and notification counts. Open **Analytics** for totals, verified closures, the status breakdown, and the activity log. Seeded audit rows are labelled **Sample event**.
 
 Use **Continue tour** to move through roles or change roles directly to explore. The guided tour explains the next action; it does not fake a completed workflow transition. Actual state changes are sent to the backend and appear in the stored report timeline.
 

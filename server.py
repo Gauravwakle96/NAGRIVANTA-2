@@ -707,10 +707,22 @@ def seed_demo_group(db, group_id, user_ids):
               VALUES (?,?,?,?,?,?,?)""",(uuid.uuid4().hex,rid,inspector,1 if approved else 0,
               json.dumps(verification["checks"]),verification["notes"],verification["inspected_at"]))
         db.execute("UPDATE reports SET updated_at=? WHERE id=?",(now(),rid))
+        sample = {"seeded": True}
+        record_audit(db,citizen,"report_submitted","report",rid,sample)
+        if assigned_to:
+            record_audit(db,admin,"report_assigned","report",rid,sample)
+        if status in {"in_progress","repair_submitted","verified","needs_rework"}:
+            record_audit(db,worker,"work_started","report",rid,sample)
+        if after_url:
+            record_audit(db,worker,"repair_submitted","report",rid,sample)
+        if verification:
+            decision = "inspection_approved" if approved else "inspection_rejected"
+            record_audit(db,inspector,decision,"report",rid,sample)
         seeded.append(rid)
     db.execute("""INSERT INTO citizen_feedback(id,report_id,owner_id,rating,comment,created_at)
       VALUES (?,?,?,?,?,?)""",(uuid.uuid4().hex,seeded[4],citizen,4,
       "Synthetic sample feedback for interface demonstration.",now()))
+    record_audit(db,citizen,"citizen_feedback_submitted","report",seeded[4],{"seeded": True})
     notify_user(db,citizen,seeded[0],"demo_welcome","Welcome to the interactive demo",
                 "All records in this session are synthetic and isolated to this demonstration.")
     record_audit(db,user_ids["system_admin"],"demo_group_initialized","demo",group_id,
@@ -855,6 +867,48 @@ def record_audit(db, actor_id, action, entity_type, entity_id=None, details=None
       VALUES (?,?,?,?,?,?,?)""",
       (uuid.uuid4().hex,actor_id,action,entity_type,entity_id,
        json.dumps(details or {}, ensure_ascii=False),now()))
+
+
+def audit_events_payload(db, demo_group=None):
+    if demo_group is None:
+        scope, params, limit = "(u.is_demo=0 OR u.id IS NULL)", (), 200
+    else:
+        scope, params, limit = "u.is_demo=1 AND u.demo_group=?", (demo_group,), 40
+    rows = db.execute(f"""SELECT a.id,a.action,a.entity_type,a.entity_id,a.details,a.created_at,
+      u.display_name AS actor FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id
+      WHERE {scope} ORDER BY a.created_at DESC,a.rowid DESC LIMIT ?""", (*params,limit))
+    events = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item["details"] or "{}")
+        events.append(item)
+    return events
+
+
+def notification_metrics_payload(db, demo_group=None):
+    if demo_group is None:
+        scope, params = "u.is_demo=0", ()
+    else:
+        scope, params = "u.is_demo=1 AND u.demo_group=?", (demo_group,)
+    return [dict(row) for row in db.execute(f"""SELECT n.kind,COUNT(*) AS total,
+      SUM(CASE WHEN n.read_at IS NULL THEN 1 ELSE 0 END) AS unread,
+      MAX(n.created_at) AS latest FROM notifications n JOIN users u ON u.id=n.user_id
+      WHERE {scope} GROUP BY n.kind ORDER BY total DESC,n.kind""", params)]
+
+
+def demo_admin_configuration(db, demo_group):
+    names = dict(DEFAULT_DEPARTMENTS)
+    users = [dict(row) for row in db.execute("""SELECT display_name,role,active FROM users
+      WHERE is_demo=1 AND demo_group=? ORDER BY role""", (demo_group,))]
+    # Show the built-in catalog so the demo cannot expose private configuration.
+    departments = [{"id": key, "name": name, "active": True}
+                   for key, name in sorted(DEFAULT_DEPARTMENTS, key=lambda item: item[1])]
+    categories = [
+        {"category": category, "subcategory": subcategory, "department": names[department],
+         "default_priority": priority, "escalation_hours": 168, "active": True}
+        for category, subcategory, department, priority, _ in sorted(DEFAULT_CATEGORIES)
+    ]
+    return {"users": users, "departments": departments, "categories": categories}
 
 
 def notify_user(db, user_id, report_id, kind, title, message):
@@ -1063,11 +1117,10 @@ def analytics_payload(db, department_name=None, demo_group=None):
         # Ordinary operational dashboards must not mix public demo or legacy
         # synthetic activity into real complaint totals and satisfaction.
         report_scope += " AND r.demo_group IS NULL AND r.synthetic=0"
-    total = db.execute("SELECT COUNT(*) FROM reports r WHERE 1=1"+report_scope,
-                       scope_params).fetchone()[0]
     counts = {row["status"]:row["n"] for row in db.execute(
       "SELECT r.status,COUNT(*) AS n FROM reports r WHERE 1=1"+report_scope+" GROUP BY r.status",
       scope_params)}
+    total = sum(counts.values())
     resolved = counts.get("verified",0)
     durations = []
     for row in db.execute("SELECT r.created_at,r.updated_at FROM reports r WHERE r.status='verified'"+report_scope,
@@ -1123,11 +1176,11 @@ def analytics_payload(db, department_name=None, demo_group=None):
         (synthetic_ratings if row["synthetic"] else real_ratings).extend(
             [row["rating"]] * row["item_count"])
     return {
-      "total":total,"pending":total-resolved,"awaiting_assignment":counts.get("submitted",0),
+      "total":total,"pending":total-resolved,"status_counts":counts,"awaiting_assignment":counts.get("submitted",0),
       "awaiting_inspection":counts.get("repair_submitted",0),
       "high_priority":high_priority,
       "verified_resolutions":resolved,"resolution_rate":round(resolved*100/total,1) if total else None,
-      "average_resolution_hours":round(sum(durations)/len(durations),1) if durations else None,
+      "average_resolution_hours":round(sum(durations)/len(durations),6) if durations else None,
       "department_workload":departments,"overdue":overdue,
       "inspection_count":total_inspections,
       "inspection_approved_count":total_inspections-rejected,
@@ -1281,19 +1334,18 @@ class Handler(BaseHTTPRequestHandler):
             user = self.require_user({"system_admin"})
             if not user:
                 return
-            if not user.get("is_demo"):
+            if not user.get("is_demo") or not user.get("demo_group"):
                 return json_response(self,{"error":"This view is only available in the isolated demo."},403)
+            group = user["demo_group"]
             with db_session() as db:
-                metrics = analytics_payload(db,demo_group=user["demo_group"] or "")
-                audit = [dict(row) for row in db.execute("""SELECT a.action,a.entity_type,a.entity_id,
-                  a.details,a.created_at,u.display_name AS actor FROM audit_events a
-                  LEFT JOIN users u ON u.id=a.actor_id
-                  WHERE u.demo_group=? ORDER BY a.created_at DESC LIMIT 40""",
-                  (user["demo_group"],)).fetchall()]
-                for item in audit:
-                    item["details"] = json.loads(item["details"] or "{}")
-                return json_response(self,{"analytics":metrics,"audit_events":audit,
-                  "demo_notice":"Synthetic metrics for this isolated interactive session only."})
+                overview = {
+                    "analytics": analytics_payload(db, demo_group=group),
+                    "audit_events": audit_events_payload(db, group),
+                    "notification_metrics": notification_metrics_payload(db, group),
+                    "configuration": demo_admin_configuration(db, group),
+                    "demo_notice": "Synthetic metrics for this isolated interactive session only.",
+                }
+            return json_response(self, overview)
         if path == "/api/reports":
             user = self.require_user()
             if not user:
@@ -1405,16 +1457,8 @@ class Handler(BaseHTTPRequestHandler):
             if user.get("is_demo"):
                 return json_response(self,{"error":"Use the synthetic-only demo overview."},403)
             with db_session() as db:
-                rows = db.execute("""SELECT a.id,a.action,a.entity_type,a.entity_id,a.details,a.created_at,
-                  u.display_name AS actor FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id
-                  WHERE u.is_demo=0 OR u.id IS NULL
-                  ORDER BY a.created_at DESC LIMIT 200""").fetchall()
-                result = []
-                for row in rows:
-                    item = dict(row)
-                    item["details"] = json.loads(item["details"] or "{}")
-                    result.append(item)
-                return json_response(self,{"events":result})
+                events = audit_events_payload(db)
+            return json_response(self,{"events":events})
         if path == "/api/admin/notifications":
             user = self.require_user({"system_admin"})
             if not user:
@@ -1422,12 +1466,8 @@ class Handler(BaseHTTPRequestHandler):
             if user.get("is_demo"):
                 return json_response(self,{"error":"Global notification analytics are disabled in the public demo."},403)
             with db_session() as db:
-                rows = db.execute("""SELECT kind,COUNT(*) AS total,
-                  SUM(CASE WHEN read_at IS NULL THEN 1 ELSE 0 END) AS unread,
-                  MAX(n.created_at) AS latest FROM notifications n
-                  JOIN users u ON u.id=n.user_id WHERE u.is_demo=0
-                  GROUP BY kind ORDER BY total DESC""").fetchall()
-                return json_response(self,{"notification_metrics":[dict(row) for row in rows]})
+                metrics = notification_metrics_payload(db)
+            return json_response(self,{"notification_metrics":metrics})
         return self.static_file(path)
 
     def do_POST(self):

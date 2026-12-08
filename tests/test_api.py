@@ -244,6 +244,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.request("/api/analytics", session=self.municipal)[0], 200)
         self.assertEqual(self.request("/api/admin/users", session=self.municipal)[0], 403)
         self.assertEqual(self.request("/api/admin/users", session=self.admin)[0], 200)
+        analytics = self.request("/api/analytics", session=self.admin)[1]["analytics"]
+        self.assertEqual(analytics["status_counts"], {"verified": 1})
+        self.assertEqual((analytics["total"], analytics["verified_resolutions"], analytics["pending"]), (1, 1, 0))
+        self.assertEqual(self.request("/api/admin/audit", session=self.municipal)[0], 403)
+        events = self.request("/api/admin/audit", session=self.admin)[1]["events"]
+        actors = {item["action"]: item["actor"] for item in events if item["entity_id"] == report_id}
+        self.assertEqual(actors["work_started"], "Field Worker")
+        self.assertEqual(actors["inspection_approved"], "Inspector One")
         # Startup migration is additive; completed workflow state and files remain readable after restart.
         app.init_db()
         with app.db_session() as db:
@@ -410,6 +418,8 @@ class ApiTests(unittest.TestCase):
                 os.environ.pop("NAGRIVANTA_DEMO_RESET",None)
 
     def test_public_demo_launcher_is_isolated_and_role_switch_is_server_scoped(self):
+        with app.db_session() as db:
+            db.execute("INSERT INTO departments(id,name) VALUES (?,?)", ("private-unit", "Internal test unit"))
         real_code, real, _ = self.new_report()
         self.assertEqual(real_code,201)
         code, launched, headers = self.request("/api/demo/session",{"role":"citizen"},"POST")
@@ -438,6 +448,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(switched["user"]["role"],"municipal_admin")
         admin_demo={"cookie":SimpleCookie(headers.get("Set-Cookie",""))["nagrivanta_session"].value,
                     "csrf":switched["csrf_token"]}
+        self.assertEqual(self.request("/api/demo/overview",session=admin_demo)[0],403)
+        self.assertEqual(self.request("/api/demo/overview",session=self.admin)[0],403)
         reports=self.request("/api/reports",session=admin_demo)[1]["reports"]
         self.assertTrue(all(row["synthetic"] for row in reports))
         workers=self.request("/api/workers",session=admin_demo)[1]["workers"]
@@ -458,7 +470,29 @@ class ApiTests(unittest.TestCase):
         system_demo={"cookie":SimpleCookie(headers.get("Set-Cookie",""))["nagrivanta_session"].value,
                      "csrf":sys_admin["csrf_token"]}
         self.assertEqual(self.request("/api/admin/users",session=system_demo)[0],403)
-        self.assertEqual(self.request("/api/demo/overview",session=system_demo)[0],200)
+        self.assertEqual(self.request("/api/admin/config",session=system_demo)[0],403)
+        self.assertEqual(self.request("/api/admin/audit",session=system_demo)[0],403)
+        code, overview, _ = self.request("/api/demo/overview",session=system_demo)
+        self.assertEqual(code,200,overview)
+        config = overview["configuration"]
+        self.assertEqual({item["role"] for item in config["users"]}, app.DEMO_ROLES)
+        self.assertTrue(all(set(item) == {"display_name", "role", "active"} for item in config["users"]))
+        self.assertNotIn("private-unit", {item["id"] for item in config["departments"]})
+        self.assertTrue(any(item["subcategory"] == "Garbage accumulation" and
+                            item["department"] == "Solid Waste Management" for item in config["categories"]))
+        metrics = overview["analytics"]
+        self.assertEqual(sum(metrics["status_counts"].values()), metrics["total"])
+        self.assertEqual((metrics["total"], metrics["verified_resolutions"], metrics["pending"]), (10, 2, 8))
+        self.assertTrue(any(item["kind"] == "demo_welcome" and item["total"] == 1
+                            for item in overview["notification_metrics"]))
+        self.assertTrue(any(item["action"] == "inspection_approved" and item["details"].get("seeded")
+                            for item in overview["audit_events"]))
+        self.assertTrue(any(item["entity_id"] == assigned_report["id"] and item["action"] == "report_assigned"
+                            and item["actor"] == "Demo Municipal Reviewer" and not item["details"].get("seeded")
+                            for item in overview["audit_events"]))
+        self.assertFalse(any(item["entity_id"] == real["report"]["id"] for item in overview["audit_events"]))
+        ordinary_audit = self.request("/api/admin/audit",session=self.admin)[1]["events"]
+        self.assertFalse(any(item["details"].get("seeded") for item in ordinary_audit))
         self.assertEqual(self.request("/api/demo/reset",{}, "POST",system_demo)[0],200)
         after=self.request("/api/reports",session=system_demo)[1]["reports"]
         self.assertTrue(all(row["synthetic"] for row in after))
