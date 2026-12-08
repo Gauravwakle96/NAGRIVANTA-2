@@ -29,7 +29,7 @@ For authenticated state-changing requests, send the CSRF token from login/regist
 - `POST /api/reports/{id}/feedback` — report owner only, after `verified`; `{rating:1..5, comment?:string}`. Feedback is write-once; repeat submission returns `409`.
 - `GET /api/evidence/{evidence_id}` — authorization-checked private evidence. Unauthorized and unknown files both return 404.
 - `POST /api/reports/{id}` — action field selects a server-validated transition:
-  - `{action:"assign", department, worker_id}` — municipal/system admin only; must select an active configured department and active field worker. Municipal administrators may assign only within their own active department, and the selected worker must belong to that same department.
+  - `{action:"assign", department, worker_id}` — municipal/system admin only; must select an active configured department and active field worker. Outside the demo, municipal administrators may assign only within their own active department, and the selected worker must belong to that same department. The shared demo worker can take work for any active department within the same synthetic session.
   - `{action:"work_start"}` — assigned field worker only; `assigned|needs_rework → in_progress`.
   - `{action:"repair", repair_note, after_photo}` — assigned worker only; `in_progress → repair_submitted`; evidence and each repair attempt are saved.
   - `{action:"verify", approved, checks:{"1":true,...,"5":true}, notes}` — inspector only; every check must be a boolean. Approval requires all true; rejection requires at least one false plus notes.
@@ -38,10 +38,10 @@ Statuses: `submitted`, `assigned`, `in_progress`, `repair_submitted`, `needs_rew
 
 ## Notifications, analytics and administration
 
-- `GET /api/notifications` — current user's notifications and unread count.
+- `GET /api/notifications` — current user's notifications and unread count. A notification has `can_open_report: true` when its complaint is accessible under the current role and session.
 - `POST /api/notifications/{id}` — mark that recipient's notification read.
-- `GET /api/workers` — municipal/system staff; active field-worker list for assignment, scoped to a municipal administrator's department.
-- `GET /api/analytics` — municipal/system staff; actual database metrics and definitions, scoped to a municipal administrator's department.
+- `GET /api/workers` — municipal/system staff; active field workers scoped to the ordinary municipal administrator's department or the current demo group.
+- `GET /api/analytics` — municipal/system staff; actual database metrics and definitions, scoped to the ordinary municipal administrator's department or the current demo group.
 - Satisfaction metrics separate ordinary feedback from synthetic demo feedback. Missing feedback is not a zero rating.
 - `GET /api/admin/users`, `POST /api/admin/users`, `POST /api/admin/users/{id}` — system administrator only; list/create/update role, active state, and department assignment.
 - `GET /api/admin/config` — system administrator only; configured categories/departments.

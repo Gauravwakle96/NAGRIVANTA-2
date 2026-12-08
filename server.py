@@ -868,14 +868,16 @@ def notify_roles(db, roles, report_id, kind, title, message, demo_group=None):
     placeholders = ",".join("?" for _ in roles)
     if not placeholders:
         return
-    if demo_group:
-        rows = db.execute(f"""SELECT id FROM users WHERE active=1 AND is_demo=1
-          AND demo_group=? AND role IN ({placeholders})""",(demo_group,*tuple(roles))).fetchall()
-    else:
-        rows = db.execute(f"""SELECT id FROM users WHERE active=1 AND is_demo=0
-          AND role IN ({placeholders})""", tuple(roles)).fetchall()
-    for row in rows:
-        notify_user(db,row["id"],report_id,kind,title,message)
+    recipients = db.execute(f"""SELECT u.id,u.role,u.is_demo,u.demo_group,u.department_id,
+      d.name AS department_name FROM users u
+      LEFT JOIN departments d ON d.id=u.department_id AND d.active=1
+      WHERE u.active=1 AND u.is_demo=? AND u.demo_group IS ? AND u.role IN ({placeholders})""",
+      (int(demo_group is not None),demo_group,*roles)).fetchall()
+    report = db.execute("SELECT * FROM reports WHERE id=?",(report_id,)).fetchone() if report_id else None
+    for recipient in recipients:
+        if report_id and (report is None or not can_view_report(db,dict(recipient),report)):
+            continue
+        notify_user(db,recipient["id"],report_id,kind,title,message)
 
 
 def save_evidence_bytes(db, report_id, kind, uploaded_by, payload, media_type, *, legacy=False):
@@ -970,23 +972,25 @@ def migrate_legacy_evidence():
 
 def can_view_report(db,user,row):
     if user.get("is_demo"):
-        if not row["synthetic"] or row["demo_group"] != user.get("demo_group"):
+        group = user.get("demo_group")
+        if not group or not row["synthetic"] or row["demo_group"] != group:
             return False
     elif row["demo_group"] is not None or row["synthetic"]:
         return False
     if user["role"] == "system_admin":
         return True
     department = row["department"] or row["suggested_department"]
-    in_department = bool(user.get("department_id") and user.get("department_name")
-                         and department == user["department_name"])
+    # One synthetic crew serves all departments within each isolated demo.
+    in_scope = user.get("is_demo") or bool(user.get("department_id") and user.get("department_name")
+                                           and department == user["department_name"])
     if user["role"] == "citizen":
         return row["owner_id"] == user["id"]
     if user["role"] == "municipal_admin":
-        return in_department
+        return in_scope
     if user["role"] == "field_worker":
-        return row["assigned_to"] == user["id"] and in_department
+        return row["assigned_to"] == user["id"] and in_scope
     if user["role"] == "inspector":
-        return in_department and (row["status"] == "repair_submitted" or db.execute(
+        return in_scope and (row["status"] == "repair_submitted" or db.execute(
             "SELECT 1 FROM inspections WHERE report_id=? AND inspector_id=? LIMIT 1",
             (row["id"],user["id"])).fetchone() is not None)
     return False
@@ -1053,7 +1057,7 @@ def analytics_payload(db, department_name=None, demo_group=None):
     # Demo metrics are always restricted to the server-authenticated session's
     # group; ordinary administrators never receive those rows.
     if demo_group is not None:
-        report_scope += " AND r.demo_group=?"
+        report_scope += " AND r.demo_group=? AND r.synthetic=1"
         scope_params += (demo_group,)
     else:
         # Ordinary operational dashboards must not mix public demo or legacy
@@ -1280,7 +1284,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user.get("is_demo"):
                 return json_response(self,{"error":"This view is only available in the isolated demo."},403)
             with db_session() as db:
-                metrics = analytics_payload(db,demo_group=user["demo_group"])
+                metrics = analytics_payload(db,demo_group=user["demo_group"] or "")
                 audit = [dict(row) for row in db.execute("""SELECT a.action,a.entity_type,a.entity_id,
                   a.details,a.created_at,u.display_name AS actor FROM audit_events a
                   LEFT JOIN users u ON u.id=a.actor_id
@@ -1327,9 +1331,19 @@ class Handler(BaseHTTPRequestHandler):
             with db_session() as db:
                 rows = db.execute("""SELECT id,report_id,kind,title,message,created_at,read_at
                   FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 100""",(user["id"],)).fetchall()
+                notifications = [dict(row) for row in rows]
                 unread = db.execute("SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL",
                                     (user["id"],)).fetchone()[0]
-                return json_response(self,{"unread_count":unread,"notifications":[dict(row) for row in rows]})
+                report_ids = {notice["report_id"] for notice in notifications if notice["report_id"]}
+                openable = set()
+                if report_ids:
+                    placeholders = ",".join("?" for _ in report_ids)
+                    reports = db.execute(f"""SELECT id,synthetic,demo_group,owner_id,assigned_to,status,
+                      department,suggested_department FROM reports WHERE id IN ({placeholders})""",tuple(report_ids))
+                    openable = {report["id"] for report in reports if can_view_report(db,user,report)}
+                for notice in notifications:
+                    notice["can_open_report"] = notice["report_id"] in openable
+            return json_response(self,{"unread_count":unread,"notifications":notifications})
         if path == "/api/workers":
             user = self.require_user(ADMIN_ROLES)
             if not user:
@@ -1352,11 +1366,12 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return
             with db_session() as db:
-                scope = user.get("department_name") if user["role"] == "municipal_admin" else None
-                if user["role"] == "municipal_admin" and not scope:
-                    scope = ""
-                return json_response(self,{"analytics":analytics_payload(
-                    db,scope,user.get("demo_group") if user.get("is_demo") else None)})
+                demo_group = (user.get("demo_group") or "") if user.get("is_demo") else None
+                scope = None
+                if user["role"] == "municipal_admin" and demo_group is None:
+                    scope = user.get("department_name") or ""
+                metrics = analytics_payload(db,scope,demo_group)
+            return json_response(self,{"analytics":metrics})
         if path == "/api/admin/users":
             user = self.require_user({"system_admin"})
             if not user:
@@ -1602,11 +1617,12 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/notifications/"):
                 notification_id = path.rsplit("/",1)[-1]
                 with db_session() as db:
-                    result = db.execute("""UPDATE notifications SET read_at=?
+                    result = db.execute("""UPDATE notifications SET read_at=COALESCE(read_at,?)
                       WHERE id=? AND user_id=?""",(now(),notification_id,user["id"]))
-                    if result.rowcount == 0:
-                        return json_response(self,{"error":"Notification not found."},404)
-                    return json_response(self,{"ok":True})
+                    found = result.rowcount > 0
+                if not found:
+                    return json_response(self,{"error":"Notification not found."},404)
+                return json_response(self,{"ok":True})
             if path == "/api/admin/users":
                 if user["role"] != "system_admin":
                     return json_response(self,{"error":"System administrator access is required."},403)
@@ -1739,24 +1755,14 @@ class Handler(BaseHTTPRequestHandler):
         if role == "citizen":
             clauses.append("owner_id=?")
             params.append(user["id"])
-        elif role == "municipal_admin":
-            if user.get("department_name"):
-                clauses.append("COALESCE(NULLIF(department,''),NULLIF(suggested_department,''))=?")
-                params.append(user["department_name"])
-            else:
-                clauses.append("1=0")
         elif role == "field_worker":
             clauses.append("assigned_to=?")
             params.append(user["id"])
-            if user.get("department_name"):
-                clauses.append("COALESCE(NULLIF(department,''),NULLIF(suggested_department,''))=?")
-                params.append(user["department_name"])
-            else:
-                clauses.append("1=0")
         elif role == "inspector":
             clauses.append("""(status='repair_submitted' OR EXISTS
               (SELECT 1 FROM inspections i WHERE i.report_id=reports.id AND i.inspector_id=?))""")
             params.append(user["id"])
+        if role in DEPARTMENT_ROLES and not user.get("is_demo"):
             if user.get("department_name"):
                 clauses.append("COALESCE(NULLIF(department,''),NULLIF(suggested_department,''))=?")
                 params.append(user["department_name"])
@@ -1901,15 +1907,16 @@ class Handler(BaseHTTPRequestHandler):
                   WHERE id=? AND role='field_worker' AND active=1""",(worker_id,)).fetchone() if isinstance(worker_id,str) else None
                 if not department_row or not worker:
                     raise ValueError("Select an active department and field worker.")
-                if user["role"] == "municipal_admin" and user.get("department_id") != department_row["id"]:
-                    return json_response(self,{"error":"You can assign work only within your authorized department."},403)
-                if worker["department_id"] != department_row["id"]:
-                    return json_response(self,{"error":"The selected field worker is not assigned to this department."},403)
                 if r.get("demo_group"):
                     if not worker["is_demo"] or worker["demo_group"] != r["demo_group"]:
                         return json_response(self,{"error":"Demo work can only be assigned to a worker in the same isolated demo."},403)
-                elif worker["is_demo"]:
-                    return json_response(self,{"error":"Ordinary work cannot be assigned to a demo account."},403)
+                else:
+                    if user["role"] == "municipal_admin" and user.get("department_id") != department_row["id"]:
+                        return json_response(self,{"error":"You can assign work only within your authorized department."},403)
+                    if worker["department_id"] != department_row["id"]:
+                        return json_response(self,{"error":"The selected field worker is not assigned to this department."},403)
+                    if worker["is_demo"]:
+                        return json_response(self,{"error":"Ordinary work cannot be assigned to a demo account."},403)
                 crew = worker["display_name"]
                 events.append(event(user["display_name"],"Work order assigned",f"{department} • {crew}"))
                 db.execute("""UPDATE reports SET department=?,crew=?,assigned_to=?,status='assigned',

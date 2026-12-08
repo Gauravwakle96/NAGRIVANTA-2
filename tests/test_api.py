@@ -336,6 +336,9 @@ class ApiTests(unittest.TestCase):
         municipal_reports=self.request("/api/reports",session=self.municipal)[1]["reports"]
         self.assertEqual([r["id"] for r in municipal_reports],[drainage_id])
         self.assertEqual(self.request(f"/api/reports/{heritage_id}",session=self.municipal)[0],404)
+        notices = self.request("/api/notifications", session=self.municipal)[1]["notifications"]
+        self.assertEqual([(notice["report_id"], notice["can_open_report"]) for notice in notices],
+                         [(drainage_id, True)])
         manager_metrics=self.request("/api/analytics",session=self.municipal)[1]["analytics"]
         self.assertEqual(manager_metrics["total"],1)
         global_metrics=self.request("/api/analytics",session=self.admin)[1]["analytics"]
@@ -465,6 +468,88 @@ class ApiTests(unittest.TestCase):
         with app.db_session() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM reports WHERE synthetic=0").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM reports WHERE demo_group IS NOT NULL").fetchone()[0],10)
+
+    def test_garbage_complaint_can_complete_demo_workflow_from_notifications(self):
+        def demo_role(role, session=None):
+            endpoint = "/api/demo/switch" if session else "/api/demo/session"
+            code, result, headers = self.request(endpoint, {"role": role}, "POST", session)
+            self.assertEqual(code, 200, result)
+            return {
+                "cookie": SimpleCookie(headers["Set-Cookie"])["nagrivanta_session"].value,
+                "csrf": result["csrf_token"],
+            }
+
+        def linked_notification(session, kind):
+            code, result, _ = self.request("/api/notifications", session=session)
+            self.assertEqual(code, 200, result)
+            notice = next(item for item in result["notifications"]
+                          if item["report_id"] == report_id and item["kind"] == kind)
+            self.assertTrue(notice["can_open_report"])
+            return notice
+
+        citizen = demo_role("citizen")
+        code, created, _ = self.new_report(
+            session=citizen, category="Solid Waste Management and Sanitation",
+            subcategory="Garbage accumulation", title="Garbage near sample school",
+            description="Garbage is blocking the entrance to the sample school.",
+            area="Demo ward QA", address="Sample school entrance", latitude=None, longitude=None,
+        )
+        self.assertEqual(code, 201, created)
+        report_id = created["report"]["id"]
+        report_path = f"/api/reports/{report_id}"
+        department = created["recommendation"]["department"]
+        self.assertEqual(department, "Solid Waste Management")
+
+        municipal = demo_role("municipal_admin", citizen)
+        queue = self.request("/api/reports", session=municipal)[1]["reports"]
+        self.assertIn(report_id, [report["id"] for report in queue])
+        self.assertEqual(self.request(report_path, session=municipal)[0], 200)
+        notice = linked_notification(municipal, "report_submitted")
+        self.assertEqual(self.request(f"/api/notifications/{notice['id']}", {}, "POST", municipal)[0], 200)
+        self.assertIsNotNone(linked_notification(municipal, "report_submitted")["read_at"])
+        metrics = self.request("/api/analytics", session=municipal)[1]["analytics"]
+        self.assertEqual(metrics["total"], 11)
+        other_group = demo_role("municipal_admin")
+        self.assertEqual(self.request(report_path, session=other_group)[0], 404)
+        self.assertEqual(self.request(report_path, session=self.admin)[0], 404)
+
+        worker_id = self.request("/api/workers", session=municipal)[1]["workers"][0]["id"]
+        code, assigned, _ = self.request(report_path, {
+            "action": "assign", "department": department, "worker_id": worker_id,
+        }, "POST", municipal)
+        self.assertEqual(code, 200, assigned)
+        self.assertEqual(assigned["report"]["department"], department)
+
+        worker = demo_role("field_worker", municipal)
+        worker_queue = self.request("/api/reports", session=worker)[1]["reports"]
+        self.assertIn(report_id, [report["id"] for report in worker_queue])
+        linked_notification(worker, "assigned")
+        self.assertEqual(self.request(report_path, {"action": "work_start"}, "POST", worker)[0], 200)
+        code, repair, _ = self.request(report_path, {
+            "action": "repair", "repair_note": "Cleared garbage from the school entrance.",
+            "after_photo": app.sample_photo("demo repair evidence"),
+        }, "POST", worker)
+        self.assertEqual(code, 200, repair)
+
+        inspector = demo_role("inspector", worker)
+        inspection_queue = self.request("/api/reports?status=repair_submitted", session=inspector)[1]["reports"]
+        self.assertIn(report_id, [report["id"] for report in inspection_queue])
+        linked_notification(inspector, "inspection_needed")
+        self.assertEqual(self.request(
+            f"/api/evidence/{repair['report']['after_evidence_id']}", session=inspector,
+        )[0], 200)
+        code, inspected, _ = self.request(report_path, {
+            "action": "verify", "approved": True, "checks": {str(i): True for i in range(1, 6)},
+            "notes": "The entrance is clear and all checks passed.",
+        }, "POST", inspector)
+        self.assertEqual(code, 200, inspected)
+        self.assertEqual(self.request(report_path, session=inspector)[0], 200)
+
+        citizen = demo_role("citizen", inspector)
+        linked_notification(citizen, "resolved")
+        report = self.request(report_path, session=citizen)[1]["report"]
+        self.assertEqual(report["status"], "verified")
+        self.assertTrue(report["feedback_open"])
 
     def test_duplicate_check_explains_matches_and_requires_explicit_continue(self):
         code, first, _ = self.new_report()

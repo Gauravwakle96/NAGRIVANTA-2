@@ -1,7 +1,7 @@
 'use strict';
 
 const state = { user: null, csrf: '', catalog: null, view: '', map: null, toastTimer: null,
-  isDemo: false, guided: false, demoStep: 0, faq: '' };
+  isDemo: false, guided: false, demoStep: 0, faq: '', reportId: '', viewVersion: 0 };
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -42,6 +42,7 @@ const navByRole = {
 };
 
 async function api(path, options = {}) {
+  const user = state.user;
   const method = options.method || 'GET';
   const headers = new Headers(options.headers || {});
   if (options.body && typeof options.body !== 'string') {
@@ -56,7 +57,7 @@ async function api(path, options = {}) {
   if (type.includes('application/json')) {
     const payload = await response.json();
     if (!response.ok) {
-      if (response.status === 401 && state.user && !path.startsWith('/api/auth/')) signOutLocal('Your session expired. Please sign in again.');
+      if (response.status === 401 && user && state.user === user && !path.startsWith('/api/auth/')) signOutLocal('Your session expired. Please sign in again.');
       const error = new Error(tr(payload.error || 'The request could not be completed.'));
       error.payload = payload;
       throw error;
@@ -115,6 +116,7 @@ function evidenceLink(id, label) {
 }
 
 async function enterApp(payload) {
+  state.viewVersion++;
   state.user = payload.user; state.csrf = payload.csrf_token; state.isDemo = Boolean(payload.user.is_demo);
   $('#authShell').classList.add('hidden'); $('#appShell').classList.remove('hidden');
   $('#appShell').classList.toggle('demo-active',state.isDemo);
@@ -130,12 +132,12 @@ async function enterApp(payload) {
   state.guided = state.isDemo && sessionStorage.getItem('nagrivanta.guided') === '1';
   state.demoStep = Number(sessionStorage.getItem('nagrivanta.demoStep') || 0);
   renderDemoGuide();
-  renderNav();
   await goTo(navByRole[state.user.role][0][0]);
   refreshNotifications().catch(()=>{});
 }
 function renderNav() {
-  $('#roleNav').innerHTML = navByRole[state.user.role].map(([key,label,icon])=>`<button class="nav-item ${state.view===key?'active':''}" type="button" data-view="${key}"><span aria-hidden="true">${icon}</span>${label}</button>`).join('');
+  const activeView = state.view === 'report' ? 'notifications' : state.view;
+  $('#roleNav').innerHTML = navByRole[state.user.role].map(([key,label,icon])=>`<button class="nav-item ${activeView===key?'active':''}" type="button" data-view="${key}"><span aria-hidden="true">${icon}</span>${label}</button>`).join('');
 }
 const guidedSteps = [
   {role:'citizen',title:'Step 1 · Citizen',copy:'Review the synthetic sample reports. You can submit a new demo complaint with a clearly synthetic location and photo.'},
@@ -189,7 +191,9 @@ async function resetDemo() {
   catch(error){showToast(error.message,true);}
 }
 async function renderDemoSystemAdmin() {
+  const isCurrent = captureView();
   const {analytics:a,audit_events:audit,demo_notice}=await api('/api/demo/overview');
+  if (!isCurrent()) return;
   const satisfaction=a.satisfaction||{};
   const rows=audit.slice(0,20).map(item=>`<tr><td>${escapeHTML(formatDate(item.created_at))}</td><td>${escapeHTML(item.actor||'Demo system')}</td><td>${escapeHTML(item.action)}</td><td>${escapeHTML(item.entity_type)} ${escapeHTML(item.entity_id||'')}</td></tr>`).join('');
   $('#viewRoot').innerHTML=heading('DEMO SYSTEM ADMIN','Synthetic operations overview',demo_notice)+
@@ -236,13 +240,20 @@ function openDemoPanel() {
   $('#authDescription').textContent='Choose a guided tour or open one of the five role portals.';
   $('#authMessage').textContent='';
 }
-async function goTo(view) {
-  state.view = view; state.map = null; renderNav();
+async function goTo(view, reportId = '') {
+  if (!state.user) return;
+  state.viewVersion++;
+  const isCurrent = captureView();
+  state.view = view; state.reportId = reportId; state.map = null; renderNav();
   const root = $('#viewRoot'); root.innerHTML = '<div class="loading-card"><span class="spinner"></span> Loading your workspace…</div>';
   try {
+    if (view === 'report') return await renderComplaintDetail(reportId);
     if (view === 'new' && state.user.role === 'citizen') return renderCitizenForm();
     if (view === 'heritage') return await renderHeritage();
-    if (view === 'notifications') return await renderNotifications();
+    if (view === 'notifications') {
+      if (await renderNotifications()) focusViewHeading(root);
+      return;
+    }
     if (view === 'analytics') return await renderAnalytics();
     if (state.user.role === 'system_admin' && state.isDemo) return await renderDemoSystemAdmin();
     if (state.user.role === 'system_admin') return await renderAdmin();
@@ -251,8 +262,23 @@ async function goTo(view) {
     if (state.user.role === 'inspector') return await renderInspector();
     return await renderCitizenHome();
   } catch (error) {
-    root.innerHTML = `<div class="empty-state"><span class="empty-icon">!</span><h2>Could not load this view</h2><p>${escapeHTML(error.message)}</p><button class="button secondary" data-action="refresh">Try again</button></div>`;
+    if (!isCurrent()) return;
+    const back = view === 'report' ? backToNotifications() : '';
+    root.innerHTML = `<div class="empty-state"><span class="empty-icon">!</span><h2>Could not load this view</h2><p>${escapeHTML(error.message)}</p><button class="button secondary" data-action="refresh">Try again</button>${back}</div>`;
+    if (view === 'report') focusViewHeading(root);
   }
+}
+function captureView() {
+  const user = state.user;
+  const version = state.viewVersion;
+  return () => state.user === user && state.viewVersion === version;
+}
+function focusViewHeading(root) {
+  const title = $('h1,h2', root);
+  if (!title) return;
+  title.tabIndex = -1;
+  title.focus({preventScroll: true});
+  window.scrollTo(0, 0);
 }
 function heading(eyebrow,title,description,action='') {
   return `<div class="page-heading"><div><div class="eyebrow">${escapeHTML(eyebrow)}</div><h1>${escapeHTML(title)}</h1><p>${escapeHTML(description)}</p></div>${action}</div>`;
@@ -275,7 +301,9 @@ function reportCard(report,extra='') {
   return `<article class="report-card" data-report="${escapeHTML(report.id)}"><div class="report-card-top"><div><div class="eyebrow">${escapeHTML(report.id)}${report.synthetic?' · SYNTHETIC':''}</div><h3>${escapeHTML(report.title)}</h3></div>${statusBadge(report.status)}</div><p class="report-summary">${escapeHTML(report.description)}</p><div class="report-meta"><span>⌖ ${escapeHTML(report.area)} · ${escapeHTML(report.address)}</span><span>${escapeHTML(report.category_group || report.category)}${report.subcategory?` / ${escapeHTML(report.subcategory)}`:''}</span><span>Submitted ${escapeHTML(formatDate(report.created_at))}</span><span>Updated ${escapeHTML(formatDate(report.updated_at))}</span>${report.department?`<span>Department: ${escapeHTML(report.department)}</span>`:''}${report.assigned_worker_name?`<span>Assigned worker: ${escapeHTML(report.assigned_worker_name)}</span>`:''}${report.priority?`<span>Priority ${escapeHTML(report.priority)}</span>`:''}</div><div class="next-step"><b>${escapeHTML(tr(nextStep))}</b></div><div class="evidence-row">${evidenceLink(report.before_evidence_id,'Reported evidence')}${report.after_evidence_id?evidenceLink(report.after_evidence_id,'Repair evidence'):''}</div>${report.repair_note?`<div class="note-box"><b>Repair note</b><p>${escapeHTML(report.repair_note)}</p></div>`:''}${report.verification?`<div class="note-box"><b>Inspection · ${report.verification.approved?'Approved':'Rework requested'}</b><p>${escapeHTML(report.verification.notes)}</p></div>`:''}${feedback}${extra}${report.events?`<details class="history"><summary>Complaint timeline</summary>${statusTimeline(report.events)}</details>`:''}${detailedHistory}${notices}</article>`;
 }
 async function renderCitizenHome() {
+  const isCurrent = captureView();
   const root=$('#viewRoot'); const {reports}=await api('/api/reports');
+  if (!isCurrent()) return;
   const sorted=reports;
   root.innerHTML=heading('CITIZEN PORTAL','Your civic reports','Track updates from submission through field work and inspection.',`<button class="button quiet small" data-action="refresh">Refresh status</button><button class="button primary" data-view="new">＋ Report an issue</button>`)+
     `<section class="stat-grid compact"><div class="stat-card"><small>Your reports</small><b>${sorted.length}</b><span>All statuses</span></div><div class="stat-card"><small>In progress</small><b>${sorted.filter(r=>!['verified','submitted'].includes(r.status)).length}</b><span>Assigned or being reviewed</span></div><div class="stat-card"><small>Resolved</small><b>${sorted.filter(r=>r.status==='verified').length}</b><span>Inspection-approved</span></div></section>`+
@@ -283,10 +311,13 @@ async function renderCitizenHome() {
     `<div class="report-list" id="citizenReports">${sorted.length?sorted.map(r=>reportCard(r)).join(''):'<div class="empty-state"><span class="empty-icon">＋</span><h2>No complaints yet</h2><p>Submit a civic issue to begin tracking the response.</p><button class="button primary" data-view="new">Report an issue</button></div>'}</div>`;
   const filter=()=>{const q=$('#reportSearch').value.toLowerCase(),s=$('#reportStatus').value;$$('#citizenReports .report-card').forEach(card=>{const match=card.textContent.toLowerCase().includes(q)&&(!s||card.querySelector('.status-badge')?.classList.contains('status-'+s));card.classList.toggle('hidden',!match);});};
   $('#reportSearch').addEventListener('input',filter); $('#reportStatus').addEventListener('change',filter);
-  $$('#citizenReports [data-feedback]').forEach(form=>form.addEventListener('submit',async event=>{
+  bindCitizenFeedback(root, renderCitizenHome);
+}
+function bindCitizenFeedback(root, reload) {
+  $$('[data-feedback]', root).forEach(form=>form.addEventListener('submit',async event=>{
     event.preventDefault();const card=form.closest('[data-report]'),data=new FormData(form);
     try{const result=await api(`/api/reports/${encodeURIComponent(card.dataset.report)}/feedback`,{method:'POST',body:{rating:Number(data.get('rating')),comment:data.get('comment')}});
-      showToast(result.message);await renderCitizenHome();}
+      showToast(result.message);if(form.isConnected)await reload();}
     catch(error){showToast(error.message,true);}
   }));
 }
@@ -353,39 +384,198 @@ async function submitComplaint(event) {
 }
 function statCard(label,value,sub) { return `<div class="stat-card"><small>${escapeHTML(label)}</small><b>${value===null||value===undefined?'—':escapeHTML(value)}</b><span>${escapeHTML(sub)}</span></div>`; }
 async function renderMunicipal() {
+  const isCurrent = captureView();
   const [data,reportData,workerData]=await Promise.all([api('/api/analytics'),api('/api/reports?limit=100'),api('/api/workers')]);
+  if (!isCurrent()) return;
   const a=data.analytics,reports=reportData.reports,workers=workerData.workers;
-  const availableDepartments=state.user.department_name?state.catalog.departments.filter(d=>d.name===state.user.department_name):state.catalog.departments;
-  const departmentOptions=report=>availableDepartments.map(d=>`<option value="${escapeHTML(d.name)}" ${d.name===(report.department||report.suggested_department||state.user.department_name)?'selected':''}>${escapeHTML(d.name)}</option>`).join('');
-  const workerOptions=workers.map(w=>`<option value="${escapeHTML(w.id)}">${escapeHTML(w.display_name)} · ${escapeHTML(w.email)}</option>`).join('');
   const root=$('#viewRoot');
   root.innerHTML=heading('MUNICIPAL PORTAL','Operations overview','Review real stored cases, assign active field workers and monitor the workflow.')+
     `<section class="stat-grid">${statCard('Total complaints',a.total,'Database records')}${statCard('Awaiting assignment',a.awaiting_assignment,'Submitted')}${statCard('High priority',a.high_priority,'Illustrative score ≥ 70')}${statCard('Awaiting inspection',a.awaiting_inspection,'Repair evidence submitted')}${statCard('Verified resolutions',a.verified_resolutions,'Inspection approved')}${statCard('Overdue',a.overdue,'Category escalation threshold')}</section>`+
     `<div class="section-heading"><div><h2>Complaint queue</h2><p>Use filters to focus the review queue.</p></div><div class="filter-controls"><input id="opsSearch" placeholder="Search title, ward, location" aria-label="Search complaints"/><select id="opsStatus" aria-label="Filter by status"><option value="">All statuses</option>${Object.entries(statusLabels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></div></div>`+
-    `<div class="report-list" id="opsReports">${reports.length?reports.map(r=>{let extra='';if(['submitted','needs_rework'].includes(r.status)){extra=`<form class="assign-form" data-form="assign"><label>Department<select name="department" required>${departmentOptions(r)}</select></label><label>Assign field worker<select name="worker_id" required><option value="">${workers.length?'Choose an active worker':'No active worker in this department'}</option>${workerOptions}</select></label><button class="button primary small" type="submit" data-action="assign" ${workers.length?'':'disabled'}>Assign work</button><p class="form-message span-all" role="alert"></p></form>`;}return reportCard(r,extra);}).join(''):'<div class="empty-state"><h2>No complaints in your view</h2><p>Records appear here when citizens submit reports.</p></div>'}</div>`;
+    `<div class="report-list" id="opsReports">${reports.length?reports.map(report=>reportCard(report,assignmentForm(report,workers))).join(''):'<div class="empty-state"><h2>No complaints in your view</h2><p>Records appear here when citizens submit reports.</p></div>'}</div>`;
   bindListFilters('opsReports','opsSearch','opsStatus');
-  $$('#opsReports [data-form="assign"]').forEach(form=>form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;const card=form.closest('[data-report]'),btn=e.submitter,message=$('.form-message',form);btn.disabled=true;message.textContent='';try{await api(`/api/reports/${encodeURIComponent(card.dataset.report)}`,{method:'POST',body:{action:'assign',department:form.department.value,worker_id:form.worker_id.value}});showToast('Work order assigned.');await renderMunicipal();}catch(err){message.textContent=err.message;showToast(err.message,true);btn.disabled=false;}}));
+  bindAssignmentForms(root, renderMunicipal);
+}
+function canAssignReport(report) {
+  return ['submitted','needs_rework'].includes(report.status);
+}
+function assignmentForm(report, workers) {
+  if (!canAssignReport(report)) return '';
+  const departments = state.isDemo ? state.catalog.departments :
+    state.catalog.departments.filter(department => department.name === state.user.department_name);
+  const selected = state.isDemo ? (report.department || report.suggested_department) : state.user.department_name;
+  const placeholder = departments.some(department => department.name === selected) ? '' :
+    '<option value="">Choose a department</option>';
+  const departmentOptions = departments.map(department =>
+    `<option value="${escapeHTML(department.name)}"${department.name === selected ? ' selected' : ''}>${escapeHTML(department.name)}</option>`
+  ).join('');
+  const workerOptions = workers.map(worker =>
+    `<option value="${escapeHTML(worker.id)}">${escapeHTML(worker.display_name)} · ${escapeHTML(worker.email)}</option>`
+  ).join('');
+  return `<form class="assign-form" data-form="assign">
+    <label>Department<select name="department" required>${placeholder}${departmentOptions}</select></label>
+    <label>Assign field worker<select name="worker_id" required><option value="">${workers.length ? 'Choose an active worker' : 'No active worker in this department'}</option>${workerOptions}</select></label>
+    <button class="button primary small" type="submit" data-action="assign"${workers.length && departments.length ? '' : ' disabled'}>Assign work</button>
+    <p class="form-message span-all" role="alert"></p>
+  </form>`;
+}
+function bindAssignmentForms(root, reload) {
+  for (const form of $$('[data-form="assign"]', root)) {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = $('button[type="submit"]', form);
+      if (button.disabled) return;
+      const reportId = form.closest('[data-report]').dataset.report;
+      const fields = new FormData(form);
+      const message = $('.form-message', form);
+      button.disabled = true;
+      message.textContent = '';
+      try {
+        await api(`/api/reports/${encodeURIComponent(reportId)}`, {
+          method: 'POST', body: {action: 'assign', department: fields.get('department'), worker_id: fields.get('worker_id')},
+        });
+        showToast('Work order assigned.');
+        if (form.isConnected) await reload();
+      } catch (error) {
+        message.textContent = error.message;
+        showToast(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
 }
 function bindListFilters(listId,searchId,statusId) {
   const filter=()=>{const q=$(`#${searchId}`)?.value.toLowerCase()||'',s=$(`#${statusId}`)?.value||'';$$(`#${listId} .report-card`).forEach(card=>card.classList.toggle('hidden',!card.textContent.toLowerCase().includes(q)||(s&&!card.querySelector('.status-badge')?.classList.contains('status-'+s))));};
   $(`#${searchId}`)?.addEventListener('input',filter);$(`#${statusId}`)?.addEventListener('change',filter);
 }
 async function renderWorker() {
+  const isCurrent = captureView();
   const {reports}=await api('/api/reports?limit=100'); const root=$('#viewRoot');
+  if (!isCurrent()) return;
   root.innerHTML=heading('FIELD WORKER PORTAL','My work queue','Only work assigned to your account appears in this queue.')+
-    `<div class="report-list">${reports.length?reports.map(r=>{let extra='';if(['assigned','needs_rework'].includes(r.status))extra=`<div class="action-row"><button class="button primary small" type="button" data-action="start-work">Start work</button></div>`;if(r.status==='in_progress')extra=`<form class="repair-form"><label>Completion notes<textarea name="repair_note" rows="3" required maxlength="1000" placeholder="Describe work completed and any remaining issues."></textarea></label><label class="upload-field">After photo evidence<input name="after_photo" type="file" accept="image/png,image/jpeg,image/webp" required /><span class="upload-preview hidden" role="status"></span></label><button class="button primary small" type="submit" data-action="submit-repair">Submit for inspection</button><p class="form-message span-all" role="alert"></p></form>`;return reportCard(r,extra);}).join(''):'<div class="empty-state"><h2>No assigned work</h2><p>New assignments will appear here.</p></div>'}</div>`;
-  $$('#viewRoot [data-action="start-work"]').forEach(btn=>btn.addEventListener('click',async()=>{const id=btn.closest('[data-report]').dataset.report;btn.disabled=true;try{await api(`/api/reports/${encodeURIComponent(id)}`,{method:'POST',body:{action:'work_start'}});showToast('Work started.');await renderWorker();}catch(e){showToast(e.message,true);btn.disabled=false;}}));
-  $$('#viewRoot .repair-form').forEach(form=>{bindImagePreview(form.after_photo,$('.upload-preview',form),'Selected repair evidence');form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;const card=form.closest('[data-report]'),btn=e.submitter,message=$('.form-message',form);btn.disabled=true;message.textContent='';try{const image=await fileToDataURL(form.after_photo.files[0]);await api(`/api/reports/${encodeURIComponent(card.dataset.report)}`,{method:'POST',body:{action:'repair',repair_note:form.repair_note.value.trim(),after_photo:image}});showToast('Repair evidence submitted for inspection.');await renderWorker();}catch(err){message.textContent=err.message;showToast(err.message,true);btn.disabled=false;}});});
+    `<div class="report-list">${reports.length?reports.map(report=>reportCard(report,workerActions(report))).join(''):'<div class="empty-state"><h2>No assigned work</h2><p>New assignments will appear here.</p></div>'}</div>`;
+  bindWorkerActions(root, renderWorker);
+}
+function workerActions(report) {
+  if (['assigned','needs_rework'].includes(report.status)) {
+    return '<div class="action-row"><button class="button primary small" type="button" data-action="start-work">Start work</button></div>';
+  }
+  if (report.status !== 'in_progress') return '';
+  return `<form class="repair-form">
+    <label>Completion notes<textarea name="repair_note" rows="3" required maxlength="1000" placeholder="Describe work completed and any remaining issues."></textarea></label>
+    <label class="upload-field">After photo evidence<input name="after_photo" type="file" accept="image/png,image/jpeg,image/webp" required /><span class="upload-preview hidden" role="status"></span></label>
+    <button class="button primary small" type="submit" data-action="submit-repair">Submit for inspection</button>
+    <p class="form-message span-all" role="alert"></p>
+  </form>`;
+}
+function bindWorkerActions(root, reload) {
+  for (const button of $$('[data-action="start-work"]', root)) {
+    button.addEventListener('click', async () => {
+      const reportId = button.closest('[data-report]').dataset.report;
+      button.disabled = true;
+      try {
+        await api(`/api/reports/${encodeURIComponent(reportId)}`, {method: 'POST', body: {action: 'work_start'}});
+        showToast('Work started.');
+        if (button.isConnected) await reload();
+      } catch (error) {
+        showToast(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  for (const form of $$('.repair-form', root)) {
+    bindImagePreview(form.after_photo, $('.upload-preview', form), 'Selected repair evidence');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = $('button[type="submit"]', form);
+      if (button.disabled) return;
+      const reportId = form.closest('[data-report]').dataset.report;
+      const fields = new FormData(form);
+      const message = $('.form-message', form);
+      button.disabled = true;
+      message.textContent = '';
+      try {
+        const image = await fileToDataURL(fields.get('after_photo'));
+        await api(`/api/reports/${encodeURIComponent(reportId)}`, {
+          method: 'POST', body: {action: 'repair', repair_note: fields.get('repair_note').trim(), after_photo: image},
+        });
+        showToast('Repair evidence submitted for inspection.');
+        if (form.isConnected) await reload();
+      } catch (error) {
+        message.textContent = error.message;
+        showToast(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
 }
 async function renderInspector() {
+  const isCurrent = captureView();
   const {reports}=await api('/api/reports?status=repair_submitted&limit=100'); const root=$('#viewRoot');
-  const checklist=['Work matches the reported issue','Repair evidence shows the completed work','Location appears consistent with the complaint','No visible safety concern remains','Repair notes describe the work adequately'];
+  if (!isCurrent()) return;
   root.innerHTML=heading('INSPECTOR PORTAL','Inspection queue','Assess the original report and submitted repair evidence. All five checks must pass for approval.')+
-   `<div class="report-list">${reports.length?reports.map(r=>reportCard(r,`<form class="inspection-form"><fieldset><legend>Five inspection checks</legend>${checklist.map((item,index)=>`<label class="check-row"><input type="checkbox" name="check${index+1}" /><span>${escapeHTML(item)}</span></label>`).join('')}</fieldset><label>Inspection notes<textarea name="notes" rows="3" required maxlength="1000" placeholder="Record what was inspected and any concerns."></textarea></label><p class="form-message" role="alert"></p><div class="action-row"><button class="button primary small" type="submit" data-action="approve">Approve resolution</button><button class="button danger small" type="submit" data-action="reject">Return for rework</button></div></form>`)).join(''):'<div class="empty-state"><span class="empty-icon">✓</span><h2>No repairs awaiting inspection</h2><p>Submitted field repairs will appear here.</p></div>'}</div>`;
-  $$('#viewRoot .inspection-form').forEach(form=>form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;const btn=e.submitter,card=form.closest('[data-report]'),checks={},message=$('.form-message',form);for(let i=1;i<=5;i++)checks[String(i)]=form[`check${i}`].checked;const approved=btn.dataset.action==='approve';message.textContent='';if(approved&&!Object.values(checks).every(Boolean)){message.textContent='Complete all five checks before approving the resolution.';form.querySelector('input:not(:checked)')?.focus();return;}if(!approved&&Object.values(checks).every(Boolean)){message.textContent='Mark at least one failed check before returning the repair for rework.';form.querySelector('input')?.focus();return;}btn.disabled=true;try{await api(`/api/reports/${encodeURIComponent(card.dataset.report)}`,{method:'POST',body:{action:'verify',approved,checks,notes:form.notes.value.trim()}});showToast(approved?'Resolution verified.':'Repair returned for rework.');await renderInspector();}catch(err){message.textContent=err.message;showToast(err.message,true);btn.disabled=false;}}));
+    `<div class="report-list">${reports.length?reports.map(report=>reportCard(report,inspectionForm(report))).join(''):'<div class="empty-state"><span class="empty-icon">✓</span><h2>No repairs awaiting inspection</h2><p>Submitted field repairs will appear here.</p></div>'}</div>`;
+  bindInspectionForms(root, renderInspector);
+}
+function inspectionForm(report) {
+  if (report.status !== 'repair_submitted') return '';
+  const checklist = ['Work matches the reported issue','Repair evidence shows the completed work','Location appears consistent with the complaint','No visible safety concern remains','Repair notes describe the work adequately'];
+  return `<form class="inspection-form">
+    <fieldset><legend>Five inspection checks</legend>${checklist.map((item,index)=>`<label class="check-row"><input type="checkbox" name="check${index+1}" /><span>${escapeHTML(item)}</span></label>`).join('')}</fieldset>
+    <label>Inspection notes<textarea name="notes" rows="3" required maxlength="1000" placeholder="Record what was inspected and any concerns."></textarea></label>
+    <p class="form-message" role="alert"></p>
+    <div class="action-row">
+      <button class="button primary small" type="submit" data-action="approve">Approve resolution</button>
+      <button class="button danger small" type="submit" data-action="reject">Return for rework</button>
+    </div>
+  </form>`;
+}
+function bindInspectionForms(root, reload) {
+  for (const form of $$('.inspection-form', root)) {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const buttons = $$('button[type="submit"]', form);
+      if (buttons.some(button => button.disabled)) return;
+      const reportId = form.closest('[data-report]').dataset.report;
+      const checked = $$('input[type="checkbox"]', form);
+      const checks = Object.fromEntries(checked.map((input, index) => [String(index + 1), input.checked]));
+      const approved = (event.submitter || buttons[0]).dataset.action === 'approve';
+      const allPassed = checked.every(input => input.checked);
+      const message = $('.form-message', form);
+      message.textContent = '';
+      if (approved && !allPassed) {
+        message.textContent = tr('Complete all five checks before approving the resolution.');
+        checked.find(input => !input.checked)?.focus();
+        return;
+      }
+      if (!approved && allPassed) {
+        message.textContent = tr('Mark at least one failed check before returning the repair for rework.');
+        checked[0]?.focus();
+        return;
+      }
+      buttons.forEach(button => { button.disabled = true; });
+      try {
+        await api(`/api/reports/${encodeURIComponent(reportId)}`, {
+          method: 'POST', body: {action: 'verify', approved, checks, notes: form.notes.value.trim()},
+        });
+        showToast(approved ? 'Resolution verified.' : 'Repair returned for rework.');
+        if (form.isConnected) await reload();
+      } catch (error) {
+        message.textContent = error.message;
+        showToast(error.message, true);
+      } finally {
+        buttons.forEach(button => { button.disabled = false; });
+      }
+    });
+  }
 }
 async function renderHeritage() {
+  const isCurrent = captureView();
   const {reports}=await api('/api/reports?heritage=1&limit=100'); const root=$('#viewRoot');
+  if (!isCurrent()) return;
   root.innerHTML=heading('HERITAGE WATCH','Reported heritage concerns','Map shows submitted complaint locations only. No official heritage register or asset locations are connected.')+
     `<div class="map-toolbar"><label>Status<select id="heritageStatus"><option value="">All statuses</option>${Object.entries(statusLabels).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>Priority<select id="heritagePriority"><option value="">All priorities</option><option value="high">High (70+)</option><option value="normal">Below 70</option></select></label></div><div class="map-panel"><div id="heritageMap" class="map-canvas" role="region" aria-label="Map of submitted heritage complaints"></div><div id="mapFallback" class="map-fallback hidden">Map library is unavailable. Use the complaint list below.</div><p class="map-attribution">Map tiles © OpenStreetMap contributors. Submitted locations are not official heritage asset data.</p></div><div class="section-heading"><div><h2>Heritage-related reports</h2><p>${reports.length} accessible complaint${reports.length===1?'':'s'} · missing coordinates remain in the list.</p></div></div><div class="report-list" id="heritageReports">${reports.length?reports.map(r=>reportCard(r)).join(''):'<div class="empty-state"><h2>No heritage complaints in your view</h2><p>Reported issues will be shown here when they match your account permissions.</p></div>'}</div>`;
   const update=()=>{const status=$('#heritageStatus').value,priority=$('#heritagePriority').value;const filtered=reports.filter(r=>(!status||r.status===status)&&(!priority||(priority==='high'?r.priority>=70:r.priority<70)));$$('#heritageReports .report-card').forEach(card=>{const match=filtered.some(r=>r.id===card.dataset.report);card.classList.toggle('hidden',!match);});if(state.map){state.map.eachLayer(layer=>{if(layer instanceof L.Marker)state.map.removeLayer(layer);});filtered.filter(r=>Number.isFinite(r.latitude)&&Number.isFinite(r.longitude)).forEach(r=>{const marker=L.marker([r.latitude,r.longitude]).addTo(state.map);marker.bindPopup(`<b>${escapeHTML(r.id)}</b><br>${escapeHTML(r.title)}<br>${escapeHTML(statusLabels[r.status]||r.status)} · priority ${escapeHTML(r.priority)}`);});}};
@@ -393,16 +583,111 @@ async function renderHeritage() {
   if(window.L){const map=L.map('heritageMap',{scrollWheelZoom:false}).setView([20,0],2);state.map=map;L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);const points=reports.filter(r=>Number.isFinite(r.latitude)&&Number.isFinite(r.longitude));points.forEach(r=>L.marker([r.latitude,r.longitude]).addTo(map).bindPopup(`<b>${escapeHTML(r.id)}</b><br>${escapeHTML(r.title)}<br>${escapeHTML(statusLabels[r.status]||r.status)} · priority ${escapeHTML(r.priority)}`));if(points.length)map.fitBounds(points.map(r=>[r.latitude,r.longitude]),{padding:[28,28],maxZoom:14});setTimeout(()=>map.invalidateSize(),100);update();}else{$('#heritageMap').classList.add('hidden');$('#mapFallback').classList.remove('hidden');}
 }
 async function refreshNotifications() {
-  const data=await api('/api/notifications'); const badge=$('#notificationCount'),button=$('#notificationsButton');badge.textContent=data.unread_count;badge.classList.toggle('hidden',!data.unread_count);button.setAttribute('aria-label',data.unread_count?`${tr('Notifications')} (${data.unread_count})`:tr('Notifications'));
+  const user = state.user;
+  const {unread_count} = await api('/api/notifications');
+  if (state.user === user) updateNotificationBadge(unread_count);
+}
+function updateNotificationBadge(unreadCount) {
+  const badge = $('#notificationCount');
+  badge.textContent = unreadCount;
+  badge.classList.toggle('hidden', !unreadCount);
+  const label = tr('Notifications');
+  $('#notificationsButton').setAttribute('aria-label', unreadCount ? `${label} (${unreadCount})` : label);
+}
+function markNotificationRead(id) {
+  return api(`/api/notifications/${encodeURIComponent(id)}`, {method: 'POST', body: {}});
+}
+function notificationCard(notice) {
+  const reportId = escapeHTML(notice.report_id);
+  const notificationId = escapeHTML(notice.id);
+  const content = `
+    <span class="notification-title"><b>${escapeHTML(tr(notice.title))}</b>${reportId ? `<span class="eyebrow">${reportId}</span>` : ''}</span>
+    <span class="notification-message">${escapeHTML(localizedNotice(notice.message))}</span>
+    <time>${escapeHTML(formatDate(notice.created_at))}</time>`;
+  const body = notice.can_open_report ?
+    `<button class="notification-body notification-report" type="button" data-open-report="${reportId}" data-mark-on-open="${notice.read_at ? '' : notificationId}">
+      ${content}<span class="notification-open">Open complaint</span>
+    </button>` : `<div class="notification-body">${content}</div>`;
+  const markRead = notice.read_at ? '' :
+    `<button class="button quiet small" type="button" data-read="${notificationId}">Mark read</button>`;
+  return `<article class="notification${notice.read_at ? ' read' : ''}">
+    <div class="notification-dot" aria-hidden="true"></div>${body}${markRead}
+  </article>`;
 }
 async function renderNotifications() {
-  const data=await api('/api/notifications');const root=$('#viewRoot');
-  root.innerHTML=heading('YOUR ACCOUNT','Notifications','Updates are visible only to their intended account.')+
-    `<div class="notification-list">${data.notifications.length?data.notifications.map(n=>`<article class="notification ${n.read_at?'read':''}"><div class="notification-dot"></div><div class="notification-body"><div class="notification-title"><b>${escapeHTML(tr(n.title))}</b>${n.report_id?`<span class="eyebrow">${escapeHTML(n.report_id)}</span>`:''}</div><p>${escapeHTML(localizedNotice(n.message))}</p><time>${escapeHTML(formatDate(n.created_at))}</time></div>${!n.read_at?`<button class="button quiet small" data-read="${escapeHTML(n.id)}">${escapeHTML(tr('Mark read'))}</button>`:''}</article>`).join(''):'<div class="empty-state"><h2>You are all caught up</h2><p>Relevant workflow updates will appear here.</p></div>'}</div>`;
-  $$('[data-read]').forEach(btn=>btn.addEventListener('click',async()=>{try{await api(`/api/notifications/${encodeURIComponent(btn.dataset.read)}`,{method:'POST',body:{}});await renderNotifications();await refreshNotifications();}catch(e){showToast(e.message,true);}}));
+  const user = state.user;
+  const isCurrent = captureView();
+  const data = await api('/api/notifications');
+  if (!isCurrent()) return false;
+  const root = $('#viewRoot');
+  updateNotificationBadge(data.unread_count);
+  root.innerHTML = heading('YOUR ACCOUNT','Notifications','Updates are visible only to their intended account.') +
+    `<div class="notification-list">${data.notifications.length ? data.notifications.map(notificationCard).join('') :
+      '<div class="empty-state"><h2>You are all caught up</h2><p>Relevant workflow updates will appear here.</p></div>'}</div>`;
+
+  for (const button of $$('[data-open-report]', root)) {
+    button.addEventListener('click', async () => {
+      const opened = await goTo('report', button.dataset.openReport);
+      if (!opened || !button.dataset.markOnOpen || state.user !== user) return;
+      try {
+        await markNotificationRead(button.dataset.markOnOpen);
+        if (state.user === user) await refreshNotifications();
+      } catch (error) {
+        if (state.user === user) showToast(error.message, true);
+      }
+    });
+  }
+  for (const button of $$('[data-read]', root)) {
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await markNotificationRead(button.dataset.read);
+        if (state.user === user && state.view === 'notifications' && button.isConnected) {
+          if (await renderNotifications()) focusViewHeading(root);
+        }
+      } catch (error) {
+        if (state.user === user) showToast(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  return true;
+}
+function backToNotifications() {
+  return '<button class="button quiet" type="button" data-view="notifications">Back to notifications</button>';
+}
+async function renderComplaintDetail(reportId) {
+  const user = state.user;
+  const isCurrent = captureView();
+  const {report} = await api(`/api/reports/${encodeURIComponent(reportId)}`);
+  if (!isCurrent()) return false;
+  let actions = '';
+  if (user.role === 'municipal_admin' && canAssignReport(report)) {
+    const {workers} = await api('/api/workers');
+    if (!isCurrent()) return false;
+    actions = assignmentForm(report, workers);
+  } else if (user.role === 'field_worker') {
+    actions = workerActions(report);
+  } else if (user.role === 'inspector') {
+    actions = inspectionForm(report);
+  }
+  const root = $('#viewRoot');
+  root.innerHTML = `<div class="page-heading"><h1>Complaint details</h1>${backToNotifications()}</div>` +
+    `<div class="report-list">${reportCard(report, actions)}</div>`;
+  if (report.events) $('details.history', root).open = true;
+  const reload = () => goTo('report', reportId);
+  if (user.role === 'citizen') bindCitizenFeedback(root, reload);
+  else if (user.role === 'municipal_admin') bindAssignmentForms(root, reload);
+  else if (user.role === 'field_worker') bindWorkerActions(root, reload);
+  else if (user.role === 'inspector') bindInspectionForms(root, reload);
+  focusViewHeading(root);
+  return true;
 }
 async function renderAnalytics() {
+  const isCurrent = captureView();
   const {analytics:a}=await api('/api/analytics');const root=$('#viewRoot'),satisfaction=a.satisfaction||{};
+  if (!isCurrent()) return;
   const openTotal=a.department_workload.reduce((sum,d)=>sum+d.complaint_count,0);
   const workload=a.department_workload.map(d=>`<div class="workload-row"><span>${escapeHTML(d.department)}</span><b>${d.complaint_count}</b><div class="workload-track"><i style="width:${openTotal?Math.min(100,d.complaint_count/openTotal*100):0}%"></i></div></div>`).join('');
   const ratings=satisfaction.feedback_count?[5,4,3,2,1].map(rating=>`<div class="workload-row"><span>${rating} / 5</span><b>${satisfaction.rating_distribution?.[String(rating)]||0}</b><div class="workload-track"><i style="width:${(satisfaction.rating_distribution?.[String(rating)]||0)/satisfaction.feedback_count*100}%"></i></div></div>`).join(''):'<div class="analytics-empty"><b>No citizen feedback yet</b><p>Ratings appear after a citizen responds to a verified complaint.</p></div>';
@@ -410,7 +695,9 @@ async function renderAnalytics() {
     `<section class="stat-grid analytics-grid">${statCard('Resolution rate',a.resolution_rate===null?'—':`${a.resolution_rate}%`,'Verified / all reports')}${statCard('Average resolution',formatDurationHours(a.average_resolution_hours),'Verified complaints only')}${statCard('Inspection approval',a.inspection_approval_rate===null?'—':`${a.inspection_approval_rate}%`,a.inspection_count?`${a.inspection_approved_count} of ${a.inspection_count} decisions approved`:'No inspection decisions')}${statCard('Rework rate',a.rework_rate===null?'—':`${a.rework_rate}%`,a.inspection_count?`${a.inspection_rework_count} of ${a.inspection_count} decisions returned`:'No inspection decisions')}${statCard('Awaiting assignment',a.awaiting_assignment,'Submitted')}${statCard('Overdue',a.overdue,'Configured escalation thresholds')}${statCard('Average citizen rating',satisfaction.average_rating??'—',satisfaction.feedback_count?`${satisfaction.feedback_count} recorded response${satisfaction.feedback_count===1?'':'s'}`:'No responses recorded')}${statCard('Synthetic feedback','Excluded','Shown only in the isolated demo overview')}</section><section class="panel"><div class="section-heading"><div><h2>Department workload</h2><p>Open complaints by current or suggested department</p></div></div>${workload||'<div class="analytics-empty"><b>No open complaints</b><p>Department workload will appear when open records are available.</p></div>'}</section><section class="panel"><div class="section-heading"><div><h2>Citizen rating distribution</h2><p>Verified complaints with feedback only; no-response complaints are excluded.</p></div></div>${ratings}</section><details class="definitions"><summary>Metric definitions and caveats</summary><ul>${Object.entries(a.definitions).map(([key,value])=>`<li><b>${escapeHTML(key.replaceAll('_',' '))}:</b> ${escapeHTML(value)}</li>`).join('')}</ul></details>`;
 }
 async function renderAdmin() {
+  const isCurrent = captureView();
   const [users,config,audit,notificationData]=await Promise.all([api('/api/admin/users'),api('/api/admin/config'),api('/api/admin/audit'),api('/api/admin/notifications')]);const root=$('#viewRoot');
+  if (!isCurrent()) return;
   const deptOptions=config.departments.filter(d=>d.active).map(d=>`<option value="${escapeHTML(d.id)}">${escapeHTML(d.name)}</option>`).join('');
   const userRows=users.users.map(u=>`<tr data-user="${escapeHTML(u.id)}"><td><b>${escapeHTML(u.display_name)}</b><small>${escapeHTML(u.email)}</small></td><td><select class="user-role" aria-label="Role for ${escapeHTML(u.display_name)}">${Object.entries(roleLabels).map(([k,v])=>`<option value="${k}" ${u.role===k?'selected':''}>${v}</option>`).join('')}</select></td><td><select class="user-department" aria-label="Department for ${escapeHTML(u.display_name)}"><option value="">No department</option>${config.departments.filter(d=>d.active).map(d=>`<option value="${escapeHTML(d.id)}" ${u.department_id===d.id?'selected':''}>${escapeHTML(d.name)}</option>`).join('')}</select></td><td><label class="switch"><input class="user-active" type="checkbox" ${u.active?'checked':''} aria-label="Active ${escapeHTML(u.display_name)}"><span>${u.active?'Active':'Inactive'}</span></label></td><td><button class="button secondary small" data-save-user>Save</button></td></tr>`).join('');
   const categoryRows=config.categories.map(c=>`<tr><td>${escapeHTML(c.category)}<small>${escapeHTML(c.subcategory)}</small></td><td>${escapeHTML(c.department)}</td><td>${c.default_priority}</td><td>${c.escalation_hours} h</td><td>${c.active?'Active':'Inactive'}</td></tr>`).join('');
@@ -441,7 +728,10 @@ $('#exploreFreelyButton').addEventListener('click',()=>{$('#authMessage').textCo
 $$('[data-demo-role]').forEach(button=>button.addEventListener('click',()=>launchDemo(button.dataset.demoRole,false)));
 $('#languageSelectAuth').addEventListener('change',event=>window.NagrivantaI18n.set(event.target.value));
 $('#languageSelect').addEventListener('change',event=>window.NagrivantaI18n.set(event.target.value));
-document.addEventListener('nagrivanta-language-change',()=>{if(state.faq)faqAnswer(state.faq);});
+document.addEventListener('nagrivanta-language-change',()=>{
+  if (state.faq) faqAnswer(state.faq);
+  updateNotificationBadge(Number($('#notificationCount').textContent));
+});
 $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{const result=await api('/api/auth/login',{method:'POST',body:Object.fromEntries(f)});$('#authMessage').textContent='';await enterApp(result);}catch(err){$('#authMessage').textContent=err.message;}});
 $('#registerForm').addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{const result=await api('/api/auth/register',{method:'POST',body:Object.fromEntries(f)});await enterApp(result);}catch(err){$('#authMessage').textContent=err.message;}});
 $('#logoutButton').addEventListener('click',async()=>{try{await api('/api/auth/logout',{method:'POST',body:{}});}catch{}sessionStorage.removeItem('nagrivanta.guided');sessionStorage.removeItem('nagrivanta.demoStep');showAuth('You have signed out.');});
@@ -459,7 +749,7 @@ $('#notificationsButton').addEventListener('click',()=>goTo('notifications'));
 $('#assistantButton').addEventListener('click',()=>{const panel=$('#assistantPanel'),open=panel.classList.contains('hidden');panel.classList.toggle('hidden',!open);$('#assistantButton').setAttribute('aria-expanded',String(open));});
 $('#assistantClose').addEventListener('click',()=>{$('#assistantPanel').classList.add('hidden');$('#assistantButton').setAttribute('aria-expanded','false');});
 $$('[data-faq]').forEach(button=>button.addEventListener('click',()=>{state.faq=button.dataset.faq;faqAnswer(state.faq);}));
-document.addEventListener('click',e=>{const view=e.target.closest('[data-view]');if(view){e.preventDefault();goTo(view.dataset.view);}const retry=e.target.closest('[data-action="refresh"]');if(retry)goTo(state.view);});
+document.addEventListener('click',e=>{const view=e.target.closest('[data-view]');if(view){e.preventDefault();goTo(view.dataset.view);}const retry=e.target.closest('[data-action="refresh"]');if(retry)goTo(state.view,state.reportId);});
 
 (async function init(){
   try {const me=await api('/api/auth/me');if(!me.authenticated){showAuth();return;}await enterApp(me);}

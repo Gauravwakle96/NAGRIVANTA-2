@@ -12,13 +12,15 @@ Each launch creates five distinct demo accounts with generated credentials that 
 ## Guided walkthrough
 
 1. **Citizen** — review the synthetic complaint list, open a sample timeline, and optionally submit a new clearly synthetic report with a sample location/evidence. A duplicate warning is explainable and never prevents a separate report after confirmation.
-2. **Municipal Administrator** — review the road-work queue, see the category/departments suggested by configured rules, and assign a sample complaint to the demo field worker.
+2. **Municipal Administrator** — review your demo session's complaint queue, check the suggested department and assign a complaint to the shared demo field worker. The demo crew can handle any supported department, including solid waste.
 3. **Field Worker** — open assigned work, start a job, submit a completion note and an isolated private image. The records use the existing persisted workflow.
 4. **Inspector** — inspect evidence and the five-check checklist. Approve only when all checks pass or fail a check and request rework.
 5. **Citizen follow-up** — return to the same demo citizen. See the status, chronological workflow history and related in-app notifications. A verified sample can accept one satisfaction rating with an optional comment.
 6. **System Administrator** — inspect only the demo group's synthetic operational metrics and audit events. Global account management and routing configuration are deliberately disabled in this public role.
 
 Use **Continue tour** to move through roles or change roles directly to explore. The guided tour explains the next action; it does not fake a completed workflow transition. Actual state changes are sent to the backend and appear in the stored report timeline.
+
+Use the role selector in the same session to follow one complaint across portals. In **Notifications**, select **Open complaint** on an update to view that complaint and its available workflow actions. Opening it also marks that notification as read.
 
 ## Language and help
 
