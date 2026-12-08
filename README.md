@@ -1,4 +1,4 @@
-# Nagrivanta — Civic Governance Demo
+# Nagrivanta — Civic Governance 
 
 Nagrivanta is a synthetic-data civic issue workflow: citizens report an issue, staff review a transparent routing suggestion, a municipal administrator assigns work, a field worker submits repair evidence, and an inspector approves or returns the work. The application is **not connected to a municipal authority, official heritage register, or live government system**. Do not use it to submit emergencies or sensitive real-world records.
 
